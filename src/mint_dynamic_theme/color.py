@@ -27,6 +27,30 @@ ORANGE_TO_BROWN_LIGHTNESS = 0.3
 BLUE_TO_NAVY_LIGHTNESS = 0.25
 
 
+def _prepare_image_bytes(real_path: str, resize_max: int):
+    """Decodes and resizes an image into an in-memory PNG buffer."""
+    import io
+
+    from PIL import Image
+
+    img = Image.open(real_path)
+
+    # Fallback for different Pillow versions for LANCZOS filter
+    resample_filter = getattr(Image, "Resampling", None)
+    if resample_filter is not None:
+        filter_type = resample_filter.LANCZOS
+    else:
+        filter_type = getattr(Image, "LANCZOS", getattr(Image, "ANTIALIAS", 1))
+
+    # Resize maintaining aspect ratio
+    img.thumbnail((resize_max, resize_max), filter_type)
+
+    img_bytes = io.BytesIO()
+    img.save(img_bytes, format="PNG")
+    img_bytes.seek(0)
+    return img_bytes
+
+
 @lru_cache(maxsize=int(CONFIG_PATHS["cache_size"]))
 def _get_dominant_color_cached(
     real_path: str, mtime_ns: int, size: int, resize_max: int
@@ -40,30 +64,7 @@ def _get_dominant_color_cached(
         return None
 
     try:
-        import io
-
-        from PIL import Image
-
-        # Open image
-        img = Image.open(real_path)
-
-        # Fallback for different Pillow versions for LANCZOS filter
-        resample_filter = getattr(Image, "Resampling", None)
-        if resample_filter is not None:
-            filter_type = resample_filter.LANCZOS
-        else:
-            filter_type = getattr(Image, "LANCZOS", getattr(Image, "ANTIALIAS", 1))
-
-        # Resize maintaining aspect ratio
-        img.thumbnail((resize_max, resize_max), filter_type)
-
-        # Save to in-memory bytes stream
-        img_bytes = io.BytesIO()
-        img.save(img_bytes, format="PNG")
-        img_bytes.seek(0)
-
-        # Extract color
-        color_thief = ColorThief(img_bytes)
+        color_thief = ColorThief(_prepare_image_bytes(real_path, resize_max))
         # Since the image is already small (300x300 max), quality=1 is extremely fast
         # and gives the absolute highest precision.
         color = color_thief.get_color(quality=1)
@@ -76,6 +77,33 @@ def _get_dominant_color_cached(
     except Exception as e:
         log.error(f"Error extracting color from {real_path}: {e}")
         return None
+
+
+@lru_cache(maxsize=int(CONFIG_PATHS["cache_size"]))
+def _get_palette_cached(
+    real_path: str, mtime_ns: int, size: int, resize_max: int, color_count: int
+) -> Tuple[Tuple[int, int, int], ...]:
+    if not COLORTHIEF_AVAILABLE:
+        return ()
+    try:
+        color_thief = ColorThief(_prepare_image_bytes(real_path, resize_max))
+        palette = color_thief.get_palette(color_count=color_count, quality=1)
+        return tuple(
+            (int(c[0]), int(c[1]), int(c[2]))
+            for c in palette
+            if isinstance(c, (tuple, list)) and len(c) == 3
+        )
+    except Exception as e:
+        log.error(f"Error extracting palette from {real_path}: {e}")
+        return ()
+
+
+def _vibrant_score(color: Tuple[int, int, int]) -> float:
+    h, s, lightness = ColorService.rgb_to_hsl(*color)
+    if lightness < 0.15 or lightness > 0.9:
+        return -1.0
+    # Prefer saturated colors that are neither too dark nor too bright.
+    return s * (1.0 - abs(lightness - 0.5) * 1.2)
 
 
 class ColorService:
@@ -110,9 +138,70 @@ class ColorService:
         )
 
     @staticmethod
+    def get_palette(
+        path: str, color_count: int = 8, resize_max: Optional[int] = None
+    ) -> Tuple[Tuple[int, int, int], ...]:
+        """Returns a palette of dominant colors for an image."""
+        file_path = Path(path).expanduser()
+        if not file_path.exists() or not file_path.is_file():
+            log.error(f"Invalid file: {path}")
+            return ()
+
+        if resize_max is None:
+            resize_max = int(CONFIG_PATHS["color_quality"])
+
+        try:
+            stat = file_path.stat()
+            real_path = str(file_path.resolve())
+        except OSError as e:
+            log.error(f"Could not stat image {path}: {e}")
+            return ()
+
+        return _get_palette_cached(
+            real_path,
+            stat.st_mtime_ns,
+            stat.st_size,
+            int(resize_max),
+            max(2, min(16, int(color_count))),
+        )
+
+    @staticmethod
+    def get_vibrant_color(
+        path: str, resize_max: Optional[int] = None
+    ) -> Optional[Tuple[int, int, int]]:
+        """Picks the most vivid color from the palette.
+
+        Falls back to the dominant color when no palette entry is suitable.
+        """
+        palette = ColorService.get_palette(path, resize_max=resize_max)
+        if not palette:
+            return ColorService.get_dominant_color(path, resize_max=resize_max)
+
+        best = max(palette, key=_vibrant_score)
+        if _vibrant_score(best) < 0:
+            return ColorService.get_dominant_color(path, resize_max=resize_max)
+        return best
+
+    @staticmethod
+    def get_color_name_for_image(
+        path: str, color_mode: Optional[str] = None, resize_max: Optional[int] = None
+    ) -> Optional[str]:
+        """Extracts the RGB color for an image and maps it to a theme color."""
+        mode = (color_mode or "dominant").lower()
+        if mode == "vibrant":
+            rgb = ColorService.get_vibrant_color(path, resize_max=resize_max)
+        else:
+            rgb = ColorService.get_dominant_color(path, resize_max=resize_max)
+
+        if not rgb:
+            return None
+        return ColorService.get_theme_name_for_color(*rgb)
+
+    @staticmethod
     def clear_cache() -> None:
-        """Clears the color cache (mainly for tests and config reloads)."""
+        """Clears the color caches (mainly for tests and config reloads)."""
         _get_dominant_color_cached.cache_clear()
+        _get_palette_cached.cache_clear()
 
     @staticmethod
     def rgb_to_hsl(r: int, g: int, b: int) -> Tuple[float, float, float]:

@@ -1,10 +1,11 @@
+import json
 import logging
 import os
 import subprocess
 from functools import lru_cache
-from typing import Dict, Iterable, Optional
+from typing import Dict, Iterable, List, Optional
 
-from .config import CONFIG_MANAGER
+from .config import CONFIG_MANAGER, CONFIG_PATHS
 from .i18n import _
 
 log = logging.getLogger("mint-dynamic-theme")
@@ -25,6 +26,156 @@ THEME_MAPPING = {
     "Navy": {"gtk": "Mint-Y-Dark-Teal", "icon": "Mint-Y-Navy", "desktop": "Mint-Y-Dark-Teal"},
     "Yellow": {"gtk": "Mint-Y-Dark-Sand", "icon": "Mint-Y-Sand", "desktop": "Mint-Y-Dark-Sand"},
 }
+
+
+def _light_variant(name: str) -> str:
+    return name.replace("-Dark", "", 1)
+
+
+def _default_profiles() -> dict:
+    colors = {}
+    for color, dark_names in THEME_MAPPING.items():
+        light_names = {
+            "gtk": _light_variant(dark_names["gtk"]),
+            "icon": dark_names["icon"],
+            "desktop": _light_variant(dark_names["desktop"]),
+        }
+        colors[color] = {"dark": dict(dark_names), "light": light_names}
+    return {
+        "version": 1,
+        "default_profile": "mint-y",
+        "profiles": {
+            "mint-y": {
+                "name": "Mint-Y",
+                "colors": colors,
+            }
+        },
+    }
+
+
+class ThemeResolver:
+    """Resolves ``(color, profile, mode)`` to concrete theme names.
+
+    The built-in Mint-Y profile keeps the historical behaviour. A user file at
+    ``~/.config/mint-dynamic-theme/themes.json`` may add profiles or override
+    the default one.
+    """
+
+    def __init__(self, path: Optional[str] = None):
+        self.path = path or str(CONFIG_PATHS["themes_file"])
+        self._mtime: float = 0
+        self._data: Optional[dict] = None
+
+    def _default(self) -> dict:
+        return _default_profiles()
+
+    def load(self) -> dict:
+        try:
+            mtime = os.path.getmtime(self.path)
+        except OSError:
+            mtime = 0
+
+        if self._data is not None and mtime and mtime <= self._mtime:
+            return self._data
+
+        data = self._default()
+        if mtime:
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    user = json.load(f)
+                if not isinstance(user, dict):
+                    raise ValueError("themes.json must contain an object")
+                profiles = user.get("profiles")
+                if isinstance(profiles, dict):
+                    for name, profile in profiles.items():
+                        if (
+                            isinstance(name, str)
+                            and isinstance(profile, dict)
+                            and isinstance(profile.get("colors"), dict)
+                        ):
+                            data["profiles"][name] = profile
+                default = user.get("default_profile")
+                if isinstance(default, str) and default in data["profiles"]:
+                    data["default_profile"] = default
+            except (OSError, ValueError, json.JSONDecodeError) as e:
+                log.warning("Invalid themes.json (%s); using built-in profiles", e)
+
+        self._mtime = mtime
+        self._data = data
+        return data
+
+    def profiles(self) -> List[str]:
+        return sorted(self.load()["profiles"])
+
+    def default_profile(self) -> str:
+        return self.load().get("default_profile", "mint-y")
+
+    def resolve(
+        self,
+        color: str,
+        profile: Optional[str] = None,
+        mode: str = "dark",
+        fallback: Optional[str] = "Green",
+    ) -> Dict[str, str]:
+        data = self.load()
+        profile_name = profile or data.get("default_profile", "mint-y")
+        profile_data = data["profiles"].get(profile_name)
+        if not isinstance(profile_data, dict):
+            log.warning("Unknown theme profile %r; using default", profile_name)
+            profile_name = data.get("default_profile", "mint-y")
+            profile_data = data["profiles"].get(profile_name, {})
+
+        colors = profile_data.get("colors", {})
+        entry = colors.get(color)
+        if entry is None and fallback:
+            log.warning(
+                "Color %r is not defined in profile %s; using %s",
+                color,
+                profile_name,
+                fallback,
+            )
+            entry = colors.get(fallback)
+
+        if not isinstance(entry, dict):
+            return {}
+
+        variant = entry.get(mode)
+        if not isinstance(variant, dict):
+            variant = entry.get("dark") or entry.get("light")
+        if not isinstance(variant, dict):
+            return {}
+
+        return {
+            kind: str(variant[kind])
+            for kind in ("gtk", "icon", "desktop")
+            if isinstance(variant.get(kind), str)
+        }
+
+    def color_for_theme(
+        self,
+        theme_name: str,
+        profile: Optional[str] = None,
+        mode: Optional[str] = None,
+    ) -> Optional[str]:
+        data = self.load()
+        profile_name = profile or data.get("default_profile", "mint-y")
+        profile_data = data["profiles"].get(profile_name, {})
+        colors = profile_data.get("colors", {})
+        target = theme_name.lower()
+        for color, entry in colors.items():
+            if not isinstance(entry, dict):
+                continue
+            variants = [entry.get(mode)] if mode else []
+            variants.extend([entry.get("dark"), entry.get("light")])
+            for variant in variants:
+                if isinstance(variant, dict):
+                    for name in variant.values():
+                        if isinstance(name, str) and name.lower() == target:
+                            return color
+        return None
+
+
+THEME_RESOLVER = ThemeResolver()
 
 
 def _theme_roots(theme_type: str) -> list:
@@ -65,24 +216,35 @@ class ThemeService:
 
     @staticmethod
     def get_themes_for_color(
-        color_name: str, fallback: Optional[str] = "Green"
+        color_name: str,
+        profile: Optional[str] = None,
+        mode: Optional[str] = None,
+        fallback: Optional[str] = "Green",
     ) -> Dict[str, str]:
-        themes = THEME_MAPPING.get(color_name)
-        if themes is not None:
-            return dict(themes)
-
-        if fallback and fallback in THEME_MAPPING:
-            log.warning(
-                "Unknown theme color %r; falling back to %s", color_name, fallback
-            )
-            return dict(THEME_MAPPING[fallback])
-
-        log.warning("Unknown theme color %r and no fallback available", color_name)
-        return {}
+        resolved_mode = mode or str(CONFIG_MANAGER.get("mode", "dark"))
+        if resolved_mode not in ("dark", "light"):
+            resolved_mode = "dark"
+        return THEME_RESOLVER.resolve(
+            color_name, profile=profile, mode=resolved_mode, fallback=fallback
+        )
 
     @staticmethod
-    def available_colors() -> list:
-        return sorted(THEME_MAPPING)
+    def available_colors(profile: Optional[str] = None) -> list:
+        data = THEME_RESOLVER.load()
+        profile_name = profile or data.get("default_profile", "mint-y")
+        profile_data = data["profiles"].get(profile_name, {})
+        colors = profile_data.get("colors", {})
+        return sorted(colors or THEME_MAPPING.keys())
+
+    @staticmethod
+    def available_profiles() -> list:
+        return THEME_RESOLVER.profiles()
+
+    @staticmethod
+    def color_for_theme(
+        theme_name: str, profile: Optional[str] = None, mode: Optional[str] = None
+    ) -> Optional[str]:
+        return THEME_RESOLVER.color_for_theme(theme_name, profile=profile, mode=mode)
 
     @staticmethod
     def apply_theme_set(
@@ -90,14 +252,18 @@ class ThemeService:
         color_name: str,
         kinds: Optional[Iterable[str]] = None,
         notify: bool = True,
+        profile: Optional[str] = None,
+        mode: Optional[str] = None,
     ) -> Dict[str, str]:
         """Applies the themes for a color and returns the applied mapping.
 
         ``kinds`` may restrict the operation to ``gtk``, ``icon`` and/or
         ``desktop``. Missing themes are skipped with a warning.
         """
-        selected = set(kinds) if kinds else None
-        themes = ThemeService.get_themes_for_color(color_name)
+        selected = set(kinds) if kinds is not None else None
+        themes = ThemeService.get_themes_for_color(
+            color_name, profile=profile, mode=mode
+        )
         applied: Dict[str, str] = {}
 
         for kind, name in themes.items():

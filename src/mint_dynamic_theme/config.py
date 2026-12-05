@@ -21,12 +21,16 @@ DEFAULT_CACHE_SIZE = 32
 MAX_LOG_SIZE = 10 * 1024 * 1024  # 10MB
 
 DEFAULT_CONFIG: Dict[str, Any] = {
+    "schema_version": 2,
     "notifications": True,
     "tray_autostart": False,
     "paused": False,
     "color_mode": "dominant",
     "theme_profile": "mint-y",
     "mode": "dark",
+    "schedule": {"light_start": "07:00", "dark_start": "19:00"},
+    "apply": {"gtk": True, "icon": True, "desktop": True},
+    "exclusions": [],
     "learn_overrides": True,
 }
 
@@ -113,25 +117,61 @@ class DynamicConfig:
                 if mtime <= self.mtime:
                     return
 
+                loaded_data: Optional[Dict[str, Any]] = None
                 with open(self.file, "r") as f:
                     content = f.read()
                     if not content.strip():
                         self.data = dict(DEFAULT_CONFIG)
                     else:
-                        loaded_data = json.loads(content)
-                        if not isinstance(loaded_data, dict):
+                        parsed = json.loads(content)
+                        if not isinstance(parsed, dict):
                             log.error("Config file contains invalid data")
                             self.data = dict(DEFAULT_CONFIG)
                         else:
+                            loaded_data = parsed
                             self.data = {**DEFAULT_CONFIG, **loaded_data}
 
                 self.mtime = mtime
+                if self._migrate(loaded_data):
+                    self.save()
 
             except json.JSONDecodeError as e:
                 log.error(f"Error parsing JSON in config: {e}")
                 self.data = dict(DEFAULT_CONFIG)
             except OSError as e:
                 log.error(f"Error reading config file: {e}")
+
+    def _migrate(self, loaded: Optional[Dict[str, Any]] = None) -> bool:
+        """Fills in new settings without discarding existing values."""
+        changed = False
+        if loaded is not None:
+            version = loaded.get("schema_version")
+            if not isinstance(version, int) or version < 2:
+                changed = True
+            if any(key not in loaded for key in DEFAULT_CONFIG):
+                changed = True
+        elif self.data.get("schema_version") != 2:
+            changed = True
+
+        self.data["schema_version"] = 2
+
+        for key in ("schedule", "apply"):
+            default = DEFAULT_CONFIG[key]
+            current = self.data.get(key)
+            if not isinstance(current, dict):
+                self.data[key] = dict(default)
+                changed = True
+            else:
+                merged = {**default, **current}
+                if merged != current:
+                    self.data[key] = merged
+                    changed = True
+
+        if not isinstance(self.data.get("exclusions"), list):
+            self.data["exclusions"] = []
+            changed = True
+
+        return changed
 
     def save(self) -> None:
         """Saves the configuration to file"""
@@ -202,6 +242,51 @@ class DynamicConfig:
         with self._lock:
             self.data["paused"] = bool(state)
             self.save()
+
+    def get_color_mode(self) -> str:
+        """Returns ``dominant`` or ``vibrant``."""
+        with self._lock:
+            self.load()
+            value = str(self.data.get("color_mode", "dominant")).lower()
+            return value if value in ("dominant", "vibrant") else "dominant"
+
+    def get_theme_profile(self) -> str:
+        with self._lock:
+            self.load()
+            return str(self.data.get("theme_profile", "mint-y"))
+
+    def get_mode(self) -> str:
+        with self._lock:
+            self.load()
+            value = str(self.data.get("mode", "dark")).lower()
+            return value if value in ("dark", "light", "auto", "schedule") else "dark"
+
+    def get_schedule(self) -> dict:
+        with self._lock:
+            self.load()
+            value = self.data.get("schedule")
+            if not isinstance(value, dict):
+                return dict(DEFAULT_CONFIG["schedule"])
+            return {**DEFAULT_CONFIG["schedule"], **value}
+
+    def get_apply(self) -> dict:
+        with self._lock:
+            self.load()
+            value = self.data.get("apply")
+            if not isinstance(value, dict):
+                return dict(DEFAULT_CONFIG["apply"])
+            return {**DEFAULT_CONFIG["apply"], **value}
+
+    def get_exclusions(self) -> list:
+        with self._lock:
+            self.load()
+            value = self.data.get("exclusions")
+            return list(value) if isinstance(value, list) else []
+
+    def get_learn_overrides(self) -> bool:
+        with self._lock:
+            self.load()
+            return bool(self.data.get("learn_overrides", True))
 
     def get(self, key: str, default: Any = None) -> Any:
         """Returns an arbitrary configuration value."""
