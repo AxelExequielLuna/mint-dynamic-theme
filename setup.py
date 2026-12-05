@@ -1,6 +1,5 @@
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -37,9 +36,9 @@ class PostInstallCommand(install):
         self._install_systemd_service()
 
     def _install_systemd_service(self):
-        src = PROJECT_ROOT / "packaging" / "files" / "mdt.service"
-        if not src.is_file():
-            print("[MDT] mdt.service not found – skipping systemd install.")
+        template = PROJECT_ROOT / "packaging" / "files" / "mdt.service.in"
+        if not template.is_file():
+            print("[MDT] mdt.service.in not found – skipping systemd install.")
             return
 
         # Resolve destination: respect $XDG_CONFIG_HOME if defined
@@ -50,8 +49,12 @@ class PostInstallCommand(install):
         dest = os.path.join(dest_dir, "mdt.service")
 
         try:
+            content = template.read_text(encoding="utf-8").replace(
+                "@MDT_EXEC@", "%h/.local/bin/mdt start"
+            )
             os.makedirs(dest_dir, exist_ok=True)
-            shutil.copy2(src, dest)
+            with open(dest, "w", encoding="utf-8") as f:
+                f.write(content)
             print(f"[MDT] Service installed → {dest}")
 
             # Reload the user systemd daemon so that the new unit is visible

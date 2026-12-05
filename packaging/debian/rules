@@ -3,7 +3,8 @@
 	dh $@ --with python-virtualenv
 
 override_dh_auto_configure:
-	true
+	sed 's|@MDT_EXEC@|/usr/bin/mdt start|' packaging/files/mdt.service.in > debian/mdt.service
+	chmod 644 debian/mdt.service
 
 override_dh_auto_build:
 	true

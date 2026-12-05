@@ -1,2 +1,4 @@
 debian/mdt.service /lib/systemd/user
 packaging/files/mdt-tray.desktop /etc/xdg/autostart
+packaging/files/mint-dynamic-theme.svg /usr/share/icons/hicolor/scalable/apps
+packaging/files/mdt.1 /usr/share/man/man1

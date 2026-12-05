@@ -28,4 +28,7 @@ APP_INFO = {
         "config",
         "completion",
     ],
+    "license": "AGPL-3.0-or-later",
+    "homepage": "https://github.com/AxelExequielLuna/mint-dynamic-theme",
+    "python_requires": ">=3.9",
 }
