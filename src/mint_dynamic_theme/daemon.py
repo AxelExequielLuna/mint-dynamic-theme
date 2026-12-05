@@ -12,7 +12,9 @@ from .desktop.cinnamon import CinnamonDesktop
 from .desktop.mate import MateDesktop
 from .desktop.xfce import XfceDesktop
 from .ipc import IpcServer, socket_path
+from .schedule import resolve_mode
 from .theme import ThemeService
+from .utils import is_excluded
 
 log = logging.getLogger("mint-dynamic-theme")
 
@@ -25,6 +27,13 @@ class Daemon:
         self.running: bool = True
         self.desktop_env = self._detect_desktop()
         self.ipc_server: Optional[IpcServer] = None
+        self.last_mode: Optional[str] = None
+        self._timer_stop = threading.Event()
+        self._timer_thread: Optional[threading.Thread] = None
+        try:
+            self.last_mode = self._current_mode()
+        except Exception:
+            self.last_mode = "dark"
 
     def _detect_desktop(self) -> DesktopEnvironment:
         de = os.getenv("XDG_CURRENT_DESKTOP", "").lower()
@@ -57,6 +66,7 @@ class Daemon:
                 self.ipc_server = None
 
             self._process()  # Initial run
+            self._start_scheduler()
             backoff = 1
             while self.running:
                 started = time.monotonic()
@@ -86,9 +96,45 @@ class Daemon:
             log.error(f"Daemon runtime error: {e}", exc_info=True)
             self.stop()
         finally:
+            self._stop_scheduler()
             if self.ipc_server is not None:
                 self.ipc_server.stop()
                 self.ipc_server = None
+
+    def _start_scheduler(self) -> None:
+        """Starts the periodic light/dark reevaluation thread."""
+        if self._timer_thread is not None:
+            return
+        self._timer_stop.clear()
+        self._timer_thread = threading.Thread(
+            target=self._schedule_loop, name="mdt-schedule", daemon=True
+        )
+        self._timer_thread.start()
+
+    def _stop_scheduler(self) -> None:
+        self._timer_stop.set()
+        thread = self._timer_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2)
+        self._timer_thread = None
+
+    def _schedule_loop(self) -> None:
+        while not self._timer_stop.wait(60):
+            if not self.running:
+                break
+            try:
+                self._process()
+            except Exception as e:
+                log.error(f"Scheduled reevaluation failed: {e}", exc_info=True)
+
+    def _current_mode(self) -> str:
+        try:
+            return resolve_mode(
+                CONFIG_MANAGER.get_mode(), CONFIG_MANAGER.get_schedule()
+            )
+        except Exception as e:
+            log.warning("Could not resolve mode (%s); using dark", e)
+            return "dark"
 
     def status_snapshot(self) -> Dict[str, Any]:
         return {
@@ -98,6 +144,9 @@ class Daemon:
             "paused": CONFIG_MANAGER.get_paused(),
             "wallpaper": self.last_wallpaper,
             "theme": self.last_theme,
+            "mode": self.last_mode or self._current_mode(),
+            "color_mode": CONFIG_MANAGER.get_color_mode(),
+            "profile": CONFIG_MANAGER.get_theme_profile(),
             "desktop": type(self.desktop_env).__name__,
             "socket": socket_path(),
         }
@@ -146,8 +195,10 @@ class Daemon:
         if command == "reload":
             CONFIG_MANAGER.reload()
             MANUAL_WALL.reload()
+            ColorService.clear_cache()
             self.last_wallpaper = None
             self.last_theme = None
+            self.last_mode = None
             self._process()
             return self.status_snapshot()
 
@@ -167,15 +218,25 @@ class Daemon:
         if manual_color:
             return manual_color.capitalize(), True
 
-        rgb = ColorService.get_dominant_color(wallpaper)
-        if not rgb:
-            return None, False
-        return ColorService.get_theme_name_for_color(*rgb), False
+        theme_name = ColorService.get_color_name_for_image(
+            wallpaper, color_mode=CONFIG_MANAGER.get_color_mode()
+        )
+        return theme_name, False
 
     def _apply_theme(
         self, theme_name: str, kinds: Optional[Iterable[str]] = None
     ) -> bool:
-        applied = ThemeService.apply_theme_set(self.desktop_env, theme_name, kinds=kinds)
+        if kinds is None:
+            apply = CONFIG_MANAGER.get_apply()
+            kinds = [kind for kind in ("gtk", "icon", "desktop") if apply.get(kind, True)]
+
+        applied = ThemeService.apply_theme_set(
+            self.desktop_env,
+            theme_name,
+            kinds=kinds,
+            profile=CONFIG_MANAGER.get_theme_profile(),
+            mode=self._current_mode(),
+        )
         if applied:
             self.last_theme = theme_name
             return True
@@ -209,17 +270,39 @@ class Daemon:
 
         try:
             wallpaper = self.desktop_env.get_wallpaper()
-            if not wallpaper or wallpaper == self.last_wallpaper:
+            if not wallpaper:
+                return
+
+            if is_excluded(wallpaper, CONFIG_MANAGER.get_exclusions()):
+                if wallpaper != self.last_wallpaper:
+                    log.info("Skipping excluded wallpaper: %s", wallpaper)
+                self.last_wallpaper = wallpaper
+                return
+
+            mode = self._current_mode()
+            mode_changed = mode != self.last_mode
+            if mode_changed:
+                self.last_mode = mode
+                self.last_theme = None
+
+            if wallpaper == self.last_wallpaper and not mode_changed:
                 return
 
             # Update immediately to avoid recursion from monitor callbacks.
             self.last_wallpaper = wallpaper
 
             theme_name, is_manual = self._resolve_theme(wallpaper)
-            if not theme_name or theme_name == self.last_theme:
+            if not theme_name:
+                return
+            if theme_name == self.last_theme and not mode_changed:
                 return
 
-            log.info(f"Applying theme color: {theme_name} (Manual: {is_manual})")
+            log.info(
+                "Applying theme color: %s (mode: %s, manual: %s)",
+                theme_name,
+                mode,
+                is_manual,
+            )
             self._apply_theme(theme_name)
 
         except Exception as e:

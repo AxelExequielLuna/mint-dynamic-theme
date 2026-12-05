@@ -1,6 +1,9 @@
-import os
+import fnmatch
 import logging
+import os
 from contextlib import contextmanager
+from typing import Iterable, Optional
+
 from .config import CONFIG_PATHS, MAX_LOG_SIZE
 
 class RotatingFileHandlerSafe(logging.Handler):
@@ -53,6 +56,25 @@ def pid_file_manager(pid_path: str):
                 os.remove(pid_path)
         except OSError as e:
             log.error(f"Error removing PID file: {e}")
+
+def is_excluded(wallpaper: Optional[str], patterns: Optional[Iterable[str]]) -> bool:
+    """Returns whether a wallpaper matches any exclusion glob."""
+    if not wallpaper or not patterns:
+        return False
+
+    basename = os.path.basename(wallpaper)
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern:
+            continue
+        expanded = os.path.expanduser(pattern)
+        if (
+            fnmatch.fnmatch(wallpaper, pattern)
+            or fnmatch.fnmatch(wallpaper, expanded)
+            or fnmatch.fnmatch(basename, pattern)
+        ):
+            return True
+    return False
+
 
 def is_pid_running(pid: int) -> bool:
     """Checks whether a PID is currently running."""
