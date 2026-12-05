@@ -11,7 +11,7 @@ A daemon that automatically changes your GTK, Icon, and Desktop theme based on y
 ## Installation
 
 ### Prerequisites
-- Python 3.6+
+- Python 3.9+
 - `colorthief` (automatically installed)
 - `watchdog` (automatically installed)
 
@@ -210,6 +210,12 @@ The version is read from `src/mint_dynamic_theme/__init__.py`. On a version bump
 the script regenerates `requirements.lock`, `packaging/debian/changelog`, the
 `.deb` for every target and `dist/deb/SHA256SUMS-<ver>.txt`. Artifacts land in
 `dist/deb/` (ignored by git).
+
+## License
+
+Mint Dynamic Theme is free software released under the **GNU Affero General
+Public License v3.0 or later (AGPL-3.0-or-later)**. See [`LICENSE`](LICENSE)
+for the full text.
 
 ## Acknowledgements
 

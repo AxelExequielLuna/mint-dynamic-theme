@@ -78,7 +78,8 @@ class GSettingsDesktop(DesktopEnvironment):
             )
             
             for line in self.proc.stdout:
-                if not self.running: break
+                if not self.running:
+                    break
                 callback()
         except Exception as e:
             log.error(f"Monitor error: {e}")

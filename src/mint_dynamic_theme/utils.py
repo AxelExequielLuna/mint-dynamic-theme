@@ -1,7 +1,5 @@
 import os
-import sys
 import logging
-import signal
 from contextlib import contextmanager
 from .config import CONFIG_PATHS, MAX_LOG_SIZE
 

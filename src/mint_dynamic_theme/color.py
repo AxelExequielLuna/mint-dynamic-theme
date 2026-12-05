@@ -4,7 +4,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional, Tuple
 
-from .config import CONFIG_PATHS
 
 log = logging.getLogger("mint-dynamic-theme")
 
@@ -88,22 +87,22 @@ class ColorService:
     def rgb_to_hsl(r: int, g: int, b: int) -> Tuple[float, float, float]:
         # colorsys.rgb_to_hls returns (h, l, s) where h,l,s are 0-1
         # We need h in 0-360, s, l in 0-1
-        h, l, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
-        return h * 360, s, l
+        h, lightness, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+        return h * 360, s, lightness
 
     @staticmethod
     def get_theme_name_for_color(r: int, g: int, b: int) -> str:
-        h, s, l = ColorService.rgb_to_hsl(r, g, b)
+        h, s, lightness = ColorService.rgb_to_hsl(r, g, b)
 
         # Grayscale / Low Saturation
-        if l < MIN_LIGHTNESS_THRESHOLD:
+        if lightness < MIN_LIGHTNESS_THRESHOLD:
             return "Grey"
         if s < MIN_SATURATION_GRAYSCALE:
-            return "Sand" if l > SAND_LIGHTNESS_THRESHOLD else "Grey"
+            return "Sand" if lightness > SAND_LIGHTNESS_THRESHOLD else "Grey"
 
         # High Brightness & Saturation
         if (
-            l > MAX_LIGHTNESS_THRESHOLD
+            lightness > MAX_LIGHTNESS_THRESHOLD
             and s > HIGH_SATURATION_THRESHOLD
             and not (160 <= h <= 260)
         ):
@@ -132,11 +131,11 @@ class ColorService:
 
         for start, end, name in color_ranges:
             if start <= h < end:
-                if name == "Yellow" and l > YELLOW_TO_SAND_LIGHTNESS:
+                if name == "Yellow" and lightness > YELLOW_TO_SAND_LIGHTNESS:
                     return "Sand"
-                if name == "Orange" and l < ORANGE_TO_BROWN_LIGHTNESS:
+                if name == "Orange" and lightness < ORANGE_TO_BROWN_LIGHTNESS:
                     return "Sand"
-                if name == "Blue" and l < BLUE_TO_NAVY_LIGHTNESS:
+                if name == "Blue" and lightness < BLUE_TO_NAVY_LIGHTNESS:
                     return "Navy"
                 return name
 

@@ -1,8 +1,7 @@
 import json
 import logging
 import os
-from contextlib import contextmanager
-from typing import Any, Dict, Optional
+from typing import Optional
 
 log = logging.getLogger("mint-dynamic-theme")
 

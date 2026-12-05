@@ -27,7 +27,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Optional
 
 log = logging.getLogger("mint-dynamic-theme")
 

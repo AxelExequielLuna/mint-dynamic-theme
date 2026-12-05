@@ -14,6 +14,7 @@ APP_INFO = {
         "status",
         "list",
         "set",
+        "history",
         "about",
         "notify",
         "clear-history",
