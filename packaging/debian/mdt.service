@@ -4,7 +4,7 @@ Description=Mint Dynamic Theme Daemon
 [Service]
 Type=simple
 ExecStart=/usr/bin/mdt start
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

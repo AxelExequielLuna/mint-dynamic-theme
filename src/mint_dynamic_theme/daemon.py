@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 from typing import Iterable, Optional, Tuple
 
 from .color import ColorService
@@ -45,11 +46,34 @@ class Daemon:
 
         try:
             self._process()  # Initial run
-            self.desktop_env.monitor_changes(self._process)
+            backoff = 1
+            while self.running:
+                started = time.monotonic()
+                try:
+                    self.desktop_env.monitor_changes(self._process)
+                except Exception as e:
+                    log.error(f"Monitor error: {e}", exc_info=True)
+
+                if not self.running:
+                    break
+
+                # A monitor that stayed alive for a while is considered healthy;
+                # only rapid failure loops increase the delay.
+                if time.monotonic() - started > 60:
+                    backoff = 1
+                else:
+                    log.warning(
+                        "Monitor stopped unexpectedly; reconnecting in %ss", backoff
+                    )
+                    time.sleep(backoff)
+                    backoff = min(backoff * 2, 30)
+
+                self._process()
         except KeyboardInterrupt:
             self.stop()
         except Exception as e:
             log.error(f"Daemon runtime error: {e}", exc_info=True)
+            self.stop()
 
     def stop(self) -> None:
         self.running = False
