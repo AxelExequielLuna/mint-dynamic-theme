@@ -1,7 +1,12 @@
 import logging
 import os
 
+from .config import CONFIG_MANAGER, MANUAL_WALL
+from .daemon import Daemon
 from .i18n import _, preload_catalogs
+from .metadata import APP_INFO
+from .theme import THEME_MAPPING
+from .utils import get_daemon_status
 
 # Set up logging
 log = logging.getLogger("mint-dynamic-theme")
@@ -19,12 +24,6 @@ try:
 except ImportError as e:
     GUI_AVAILABLE = False
     log.warning(f"GUI Libraries not available: {e}")
-
-from .config import CONFIG_MANAGER, MANUAL_WALL
-from .daemon import Daemon
-from .metadata import APP_INFO
-from .theme import THEME_MAPPING
-from .utils import get_daemon_status
 
 
 def manage_autostart_desktop_file(enabled: bool) -> None:

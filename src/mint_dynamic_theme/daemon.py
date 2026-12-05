@@ -1,9 +1,8 @@
 import os
-import time
 import logging
 from typing import Optional, Tuple
 
-from .config import MANUAL_WALL, CONFIG_PATHS
+from .config import MANUAL_WALL
 from .color import ColorService
 from .theme import ThemeService
 from .desktop.base import DesktopEnvironment
@@ -23,10 +22,13 @@ class Daemon:
         
     def _detect_desktop(self) -> DesktopEnvironment:
         de = os.getenv("XDG_CURRENT_DESKTOP", "").lower()
-        if "cinnamon" in de: return CinnamonDesktop()
-        if "mate" in de: return MateDesktop()
-        if "xfce" in de: return XfceDesktop()
-        return CinnamonDesktop() # Fallback
+        if "cinnamon" in de:
+            return CinnamonDesktop()
+        if "mate" in de:
+            return MateDesktop()
+        if "xfce" in de:
+            return XfceDesktop()
+        return CinnamonDesktop()  # Fallback
 
     def run(self) -> None:
         log.info(f"Starting daemon for {type(self.desktop_env).__name__}")
@@ -81,7 +83,8 @@ class Daemon:
 
     def _process(self) -> None:
         from .config import CONFIG_MANAGER
-        if CONFIG_MANAGER.get_paused() or not self.running: return
+        if CONFIG_MANAGER.get_paused() or not self.running:
+            return
 
         try:
             wallpaper = self.desktop_env.get_wallpaper()
@@ -91,8 +94,6 @@ class Daemon:
             self.last_wallpaper = wallpaper # Update immediately to avoid recursion
             
             # Check manual override
-            manual = MANUAL_WALL.get_current()
-            manual_wp = manual.get("wallpaper")
             
             # Simple normalization for comparison
             def norm(p):
@@ -118,7 +119,8 @@ class Daemon:
             
             if not is_manual:
                 rgb = ColorService.get_dominant_color(wallpaper)
-                if not rgb: return
+                if not rgb:
+                    return
                 theme_name = ColorService.get_theme_name_for_color(*rgb)
 
             if theme_name and theme_name != self.last_theme:
@@ -130,8 +132,8 @@ class Daemon:
                 # Apply gtk, icon, desktop themes
                 for kind, name in themes.items():
                     if ThemeService.theme_exists(kind, name):
-                         if self.desktop_env.apply_theme(kind, name):
-                             applied_any = True
+                        if self.desktop_env.apply_theme(kind, name):
+                            applied_any = True
                 
                 if applied_any:
                     ThemeService.notify_change(theme_name)

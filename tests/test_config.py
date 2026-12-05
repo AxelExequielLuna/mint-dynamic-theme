@@ -1,7 +1,6 @@
 import unittest
-from unittest.mock import MagicMock, patch, mock_open
+from unittest.mock import patch, mock_open
 import os
-import json
 import sys
 
 # Add project root to path

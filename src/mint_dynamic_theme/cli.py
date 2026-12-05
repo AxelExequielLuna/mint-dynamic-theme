@@ -1,10 +1,8 @@
 import argparse
-import logging
 import os
 import sys
 
 from . import __version__
-from .color import ColorService
 from .config import CONFIG_PATHS
 from .daemon import Daemon
 from .theme import THEME_MAPPING
@@ -14,7 +12,7 @@ from .utils import get_daemon_status, pid_file_manager, setup_logging
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         sys.stderr.write(f"mdt: error: {message}\n")
-        sys.stderr.write(f"Try 'mdt -h' for help.\n")
+        sys.stderr.write("Try 'mdt -h' for help.\n")
         sys.exit(2)
 
 # actually Daemon detects environment.
@@ -195,13 +193,13 @@ def cmd_tray_autostart(args):
 def main():
     parser = _Parser(
         prog="mdt",
-        usage="mdt [-h] [--version] COMANDO ...",
+        usage="mdt [-h] [--version] COMMAND ...",
         description="Mint Dynamic Theme (mdt)",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
-    subparsers = parser.add_subparsers(dest="command", metavar="COMANDO")
+    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     subparsers.add_parser("start", help="Start the daemon")
     subparsers.add_parser("stop", help="Stop the daemon")

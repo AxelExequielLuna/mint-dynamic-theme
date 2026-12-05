@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 import os
 import sys
 
@@ -14,14 +14,14 @@ from mint_dynamic_theme.desktop.xfce import XfceDesktop
 class TestColorService(unittest.TestCase):
     def test_rgb_to_hsl(self):
         # Red
-        h, s, l = ColorService.rgb_to_hsl(255, 0, 0)
+        h, s, lightness = ColorService.rgb_to_hsl(255, 0, 0)
         self.assertAlmostEqual(h, 0, places=1)
         self.assertAlmostEqual(s, 1.0, places=1)
-        self.assertAlmostEqual(l, 0.5, places=1)
-        
+        self.assertAlmostEqual(lightness, 0.5, places=1)
+
         # White
-        h, s, l = ColorService.rgb_to_hsl(255, 255, 255)
-        self.assertAlmostEqual(l, 1.0, places=1)
+        h, s, lightness = ColorService.rgb_to_hsl(255, 255, 255)
+        self.assertAlmostEqual(lightness, 1.0, places=1)
 
     def test_get_theme_for_color(self):
         # Test specific known mappings
