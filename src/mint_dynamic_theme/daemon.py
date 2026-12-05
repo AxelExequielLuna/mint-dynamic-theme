@@ -1,14 +1,17 @@
 import logging
 import os
+import threading
 import time
-from typing import Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
+from . import __version__
 from .color import ColorService
 from .config import CONFIG_MANAGER, MANUAL_WALL
 from .desktop.base import DesktopEnvironment
 from .desktop.cinnamon import CinnamonDesktop
 from .desktop.mate import MateDesktop
 from .desktop.xfce import XfceDesktop
+from .ipc import IpcServer, socket_path
 from .theme import ThemeService
 
 log = logging.getLogger("mint-dynamic-theme")
@@ -21,6 +24,7 @@ class Daemon:
         self.paused: bool = False
         self.running: bool = True
         self.desktop_env = self._detect_desktop()
+        self.ipc_server: Optional[IpcServer] = None
 
     def _detect_desktop(self) -> DesktopEnvironment:
         de = os.getenv("XDG_CURRENT_DESKTOP", "").lower()
@@ -45,6 +49,13 @@ class Daemon:
         signal.signal(signal.SIGTERM, sigterm_handler)
 
         try:
+            self.ipc_server = IpcServer(self.handle_command)
+            try:
+                self.ipc_server.start()
+            except Exception as e:
+                log.warning("Could not start IPC server: %s", e)
+                self.ipc_server = None
+
             self._process()  # Initial run
             backoff = 1
             while self.running:
@@ -74,6 +85,77 @@ class Daemon:
         except Exception as e:
             log.error(f"Daemon runtime error: {e}", exc_info=True)
             self.stop()
+        finally:
+            if self.ipc_server is not None:
+                self.ipc_server.stop()
+                self.ipc_server = None
+
+    def status_snapshot(self) -> Dict[str, Any]:
+        return {
+            "version": __version__,
+            "pid": os.getpid(),
+            "running": self.running,
+            "paused": CONFIG_MANAGER.get_paused(),
+            "wallpaper": self.last_wallpaper,
+            "theme": self.last_theme,
+            "desktop": type(self.desktop_env).__name__,
+            "socket": socket_path(),
+        }
+
+    def handle_command(self, request: Dict[str, Any]) -> Any:
+        """Handles a command received through the local IPC socket."""
+        command = request.get("command")
+        params = request.get("params") or {}
+
+        if command == "status":
+            return self.status_snapshot()
+
+        if command == "pause":
+            CONFIG_MANAGER.set_paused(True)
+            return self.status_snapshot()
+
+        if command == "resume":
+            CONFIG_MANAGER.set_paused(False)
+            self.last_wallpaper = None
+            self.last_theme = None
+            self._process()
+            return self.status_snapshot()
+
+        if command == "toggle":
+            paused = CONFIG_MANAGER.get_paused()
+            return self.handle_command(
+                {"command": "pause" if not paused else "resume"}
+            )
+
+        if command == "apply":
+            color = str(params.get("color", "")).capitalize()
+            if not color:
+                raise ValueError("apply requires a color")
+            remember = bool(params.get("remember", True))
+            kinds = params.get("kinds")
+            applied, wallpaper = self.force_apply(
+                color, remember=remember, kinds=kinds
+            )
+            return {
+                "applied": applied,
+                "wallpaper": wallpaper,
+                "color": color,
+                "status": self.status_snapshot(),
+            }
+
+        if command == "reload":
+            CONFIG_MANAGER.reload()
+            MANUAL_WALL.reload()
+            self.last_wallpaper = None
+            self.last_theme = None
+            self._process()
+            return self.status_snapshot()
+
+        if command == "stop":
+            threading.Timer(0.2, self.stop).start()
+            return {"stopping": True}
+
+        raise ValueError(f"unknown command: {command}")
 
     def stop(self) -> None:
         self.running = False
