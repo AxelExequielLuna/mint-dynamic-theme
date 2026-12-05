@@ -66,6 +66,9 @@ python3 scripts/i18n_tools.py update
     ```bash
     python3 -m mint_dynamic_theme.cli --version
     python3 -m mint_dynamic_theme.cli history
-    python3 -m mint_dynamic_theme.cli status
+    python3 -m mint_dynamic_theme.cli status --json
+    python3 -m mint_dynamic_theme.cli doctor
+    python3 -m mint_dynamic_theme.cli preview --json
+    python3 -m mint_dynamic_theme.cli config get paused
     python3 -m mint_dynamic_theme.cli about
     ```

@@ -124,15 +124,22 @@ Control the daemon using the `mdt` command:
 - **Version**: `mdt --version` (prints the installed version)
 - **Start**: `mdt start` (starts the daemon process)
 - **Stop**: `mdt stop`
-- **Status**: `mdt status`
+- **Status**: `mdt status [--json]`
+- **Pause/Resume**: `mdt pause`, `mdt resume`, `mdt toggle`
 - **List Themes**: `mdt list`
 - **Manual Override**: `mdt set Red` (Forces 'Red' theme for current wallpaper and remembers it)
+  - `mdt set Red --once` applies it without remembering the wallpaper.
+  - `mdt set Red --gtk --icons` applies only the selected theme parts.
+- **Preview**: `mdt preview [Color] [--json]` shows what would be applied.
+- **Health Check**: `mdt doctor [--json]` verifies the environment and themes.
+- **Configuration**: `mdt config get <key>` / `mdt config set <key> <value>`
 - **History**: `mdt history` (lists the wallpaper→color associations in the history)
 - **Notifications**: `mdt notify on|off`
 - **Clear History**: `mdt clear-history`
 - **About**: `mdt about`
 - **Tray Icon**: `mdt tray` (native XApp tray icon)
 - **Tray Autostart**: `mdt tray-autostart on|off`
+- **Shell Completion**: `mdt completion bash|zsh`
 
 > **Note:** `mdt start` runs the daemon in the **foreground** (blocking).
 > The recommended deployment for auto-start is the systemd user service
