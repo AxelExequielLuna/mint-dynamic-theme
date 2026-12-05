@@ -44,6 +44,5 @@ jobs:
       - name: Lint with ruff
         run: ruff check .
 
-      - name: Type check with mypy (advisory)
-        continue-on-error: true
+      - name: Type check with mypy
         run: mypy src/mint_dynamic_theme

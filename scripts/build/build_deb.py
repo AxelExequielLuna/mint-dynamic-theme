@@ -131,6 +131,8 @@ def main() -> int:
     built_version = state.get("version")
     built_targets = set(state.get("targets", []))
     pending = [t for t in targets if slugify(t) not in built_targets or args.force]
+    if version != built_version:
+        pending = list(targets)
 
     print(f"Current version: {version}")
     print(f"Last built: {built_version or '(none)'}")

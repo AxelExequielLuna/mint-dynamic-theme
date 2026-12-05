@@ -7,10 +7,9 @@ Wants=graphical-session.target
 Type=simple
 # Keep config consistent no matter how the daemon is launched
 Environment=XDG_CONFIG_HOME=%h/.config
-ExecStart=%h/.local/bin/mdt start
+ExecStart=@MDT_EXEC@
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=default.target
-
