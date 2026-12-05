@@ -74,10 +74,14 @@ class GSettingsDesktop(DesktopEnvironment):
         try:
             self.proc = subprocess.Popen(
                 ["gsettings", "monitor", self.schema, self.key],
-                stdout=subprocess.PIPE, text=True
+                stdout=subprocess.PIPE,
+                text=True,
             )
-            
-            for line in self.proc.stdout:
+
+            stdout = self.proc.stdout
+            if stdout is None:
+                return
+            for line in stdout:
                 if not self.running:
                     break
                 callback()
