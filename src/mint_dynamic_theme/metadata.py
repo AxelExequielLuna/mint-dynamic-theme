@@ -20,5 +20,12 @@ APP_INFO = {
         "clear-history",
         "tray",
         "tray-autostart",
+        "pause",
+        "resume",
+        "toggle",
+        "doctor",
+        "preview",
+        "config",
+        "completion",
     ],
 }
