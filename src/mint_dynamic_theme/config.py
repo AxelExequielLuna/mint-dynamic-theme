@@ -1,32 +1,70 @@
 import json
 import logging
 import os
-from typing import Optional
+from typing import Any, Dict, Optional
 
 log = logging.getLogger("mint-dynamic-theme")
 
 # ==================== CONSTANTS ====================
 HOME = os.path.expanduser("~")
 XDG_CONFIG_HOME = os.getenv("XDG_CONFIG_HOME", f"{HOME}/.config")
-CONFIG_DIR = f"{XDG_CONFIG_HOME}/mint-dynamic-theme"
+# MDT_CONFIG_DIR is mainly useful for tests and isolated environments.
+CONFIG_DIR = os.getenv("MDT_CONFIG_DIR") or f"{XDG_CONFIG_HOME}/mint-dynamic-theme"
 
 CONFIG_FILE = f"{CONFIG_DIR}/config.json"
+THEMES_FILE = f"{CONFIG_DIR}/themes.json"
 
-DEFAULT_COLOR_QUALITY = 20
+DEFAULT_COLOR_QUALITY = 300
 DEFAULT_CACHE_SIZE = 32
 MAX_LOG_SIZE = 10 * 1024 * 1024  # 10MB
 
-CONFIG_PATHS = {
-    "color_quality": int(os.getenv("COLOR_QUALITY", str(DEFAULT_COLOR_QUALITY))),
-    "cache_size": int(os.getenv("CACHE_SIZE", str(DEFAULT_CACHE_SIZE))),
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "notifications": True,
+    "tray_autostart": False,
+    "paused": False,
+    "color_mode": "dominant",
+    "theme_profile": "mint-y",
+    "mode": "dark",
+    "learn_overrides": True,
+}
+
+
+def _int_env(primary: str, legacy: str, default: int, minimum: int, maximum: int) -> int:
+    """Reads an integer from an env var, with validation and a safe fallback."""
+    raw = os.getenv(primary) or os.getenv(legacy) or str(default)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        log.warning("Invalid value %r for %s; using %s", raw, primary, default)
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+def ensure_config_dir() -> None:
+    """Creates the configuration directory on demand.
+
+    This used to run at import time, which made tests and read-only imports
+    create files in the user's home. It is now explicit and idempotent.
+    """
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+    except OSError as e:
+        log.error("Could not create config directory %s: %s", CONFIG_DIR, e)
+
+
+CONFIG_PATHS: Dict[str, Any] = {
+    "config_dir": CONFIG_DIR,
+    "config_file": CONFIG_FILE,
+    "themes_file": THEMES_FILE,
+    "color_quality": _int_env(
+        "MDT_COLOR_QUALITY", "COLOR_QUALITY", DEFAULT_COLOR_QUALITY, 100, 1000
+    ),
+    "cache_size": _int_env("MDT_CACHE_SIZE", "CACHE_SIZE", DEFAULT_CACHE_SIZE, 1, 512),
     "log_file": f"{CONFIG_DIR}/errors.log",
     "pid_file": f"{CONFIG_DIR}/daemon.pid",
     "wall_file": f"{CONFIG_DIR}/wallpaper.json",
     "xfce_wallpaper_dir": f"{HOME}/.cache/xfce4/desktop",
 }
-
-# Ensure config directory exists
-os.makedirs(CONFIG_DIR, exist_ok=True)
 
 
 class DynamicConfig:
@@ -39,14 +77,15 @@ class DynamicConfig:
         import threading
 
         self.file = CONFIG_FILE
-        self.mtime = 0
+        self.mtime: float = 0
         self._lock = threading.RLock()
-        self.data = {"notifications": True, "tray_autostart": False, "paused": False}
+        self.data = dict(DEFAULT_CONFIG)
         self.load()
 
     def load(self) -> None:
         """Loads configuration from file if it has been modified"""
         with self._lock:
+            ensure_config_dir()
             if not os.path.exists(self.file):
                 self.save()
                 return
@@ -59,39 +98,20 @@ class DynamicConfig:
                 with open(self.file, "r") as f:
                     content = f.read()
                     if not content.strip():
-                        self.data = {
-                            "notifications": True,
-                            "tray_autostart": False,
-                            "paused": False,
-                        }
+                        self.data = dict(DEFAULT_CONFIG)
                     else:
                         loaded_data = json.loads(content)
                         if not isinstance(loaded_data, dict):
                             log.error("Config file contains invalid data")
-                            self.data = {
-                                "notifications": True,
-                                "tray_autostart": False,
-                                "paused": False,
-                            }
+                            self.data = dict(DEFAULT_CONFIG)
                         else:
-                            self.data = {
-                                **{
-                                    "notifications": True,
-                                    "tray_autostart": False,
-                                    "paused": False,
-                                },
-                                **loaded_data,
-                            }
+                            self.data = {**DEFAULT_CONFIG, **loaded_data}
 
                 self.mtime = mtime
 
             except json.JSONDecodeError as e:
                 log.error(f"Error parsing JSON in config: {e}")
-                self.data = {
-                    "notifications": True,
-                    "tray_autostart": False,
-                    "paused": False,
-                }
+                self.data = dict(DEFAULT_CONFIG)
             except OSError as e:
                 log.error(f"Error reading config file: {e}")
 
@@ -99,6 +119,7 @@ class DynamicConfig:
         """Saves the configuration to file"""
         with self._lock:
             try:
+                ensure_config_dir()
                 # Write to a temporary file first (atomic write)
                 temp_file = f"{self.file}.tmp"
                 fd = os.open(
@@ -155,6 +176,18 @@ class DynamicConfig:
             self.data["paused"] = bool(state)
             self.save()
 
+    def get(self, key: str, default: Any = None) -> Any:
+        """Returns an arbitrary configuration value."""
+        with self._lock:
+            self.load()
+            return self.data.get(key, default)
+
+    def set(self, key: str, value: Any) -> None:
+        """Sets an arbitrary configuration value and persists it."""
+        with self._lock:
+            self.data[key] = value
+            self.save()
+
 
 class ManualWallpaper:
     """
@@ -164,14 +197,25 @@ class ManualWallpaper:
     """
 
     def __init__(self, max_entries: int = 256):
-        self.file = CONFIG_PATHS["wall_file"]
-        self.mtime = 0
-        self.history = []  # type: list
+        self.file: str = str(CONFIG_PATHS["wall_file"])
+        self.mtime: float = 0
+        self.history: list = []
         self.max_entries = max_entries
+        self._index: Dict[str, Optional[str]] = {}
         import threading
 
         self._lock = threading.RLock()
         self.load()
+
+    @staticmethod
+    def _normalize_path(path: Optional[str]) -> str:
+        """Normalizes a wallpaper path for O(1) lookups."""
+        if not path:
+            return ""
+        try:
+            return os.path.normcase(os.path.realpath(os.path.expanduser(path)))
+        except OSError:
+            return path
 
     def _normalize_value(self, v):
         if isinstance(v, str) and v.lower() == "none":
@@ -183,17 +227,20 @@ class ManualWallpaper:
         col = self._normalize_value(col)
         return {"wallpaper": wp, "color": col}
 
+    def _rebuild_index(self) -> None:
+        self._index = {}
+        for entry in self.history:
+            wp = entry.get("wallpaper")
+            if wp:
+                self._index[self._normalize_path(wp)] = entry.get("color")
+
     def load(self) -> None:
         """Loads associations from file if it has been modified"""
         with self._lock:
+            ensure_config_dir()
             if not os.path.exists(self.file):
-                try:
-                    dirn = os.path.dirname(self.file)
-                    if dirn:
-                        os.makedirs(dirn, exist_ok=True)
-                except Exception:
-                    pass
                 self.history = []
+                self._index = {}
                 self.save()
                 return
 
@@ -206,6 +253,7 @@ class ManualWallpaper:
                     content = f.read()
                     if not content.strip():
                         self.history = []
+                        self._index = {}
                     else:
                         loaded = json.loads(content)
                         raw_entries = []
@@ -227,8 +275,8 @@ class ManualWallpaper:
                             raw_entries = loaded
 
                         # Normalize and deduplicate keeping the last one
-                        dedup_map = {}
-                        order = []
+                        dedup_map: Dict[Any, Any] = {}
+                        order: list = []
                         for item in raw_entries:
                             if isinstance(item, dict) and (
                                 "wallpaper" in item or "color" in item
@@ -254,6 +302,7 @@ class ManualWallpaper:
                             normalized = normalized[-self.max_entries :]
 
                         self.history = normalized
+                        self._rebuild_index()
 
                 self.mtime = mtime
 
@@ -264,6 +313,7 @@ class ManualWallpaper:
         """Saves the associations to file (atomic write)"""
         with self._lock:
             try:
+                ensure_config_dir()
                 temp_file = f"{self.file}.tmp"
                 payload = {"walls": self.history}
                 fd = os.open(
@@ -295,6 +345,12 @@ class ManualWallpaper:
             self.load()
             return [dict(entry) for entry in self.history]
 
+    def get_for_wallpaper(self, wallpaper: Optional[str]) -> Optional[str]:
+        """Returns the manual color for a wallpaper, if any (O(1))."""
+        with self._lock:
+            self.load()
+            return self._index.get(self._normalize_path(wallpaper))
+
     def add_wall(self, wallpaper: Optional[str], color: Optional[str]) -> None:
         """Adds or updates the wallpaper->color association"""
         with self._lock:
@@ -318,11 +374,13 @@ class ManualWallpaper:
                 new_history = new_history[-self.max_entries :]
 
             self.history = new_history
+            self._rebuild_index()
             self.save()
 
     def clear_history(self) -> None:
         with self._lock:
             self.history = []
+            self._index = {}
             self.save()
 
 

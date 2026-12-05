@@ -18,7 +18,7 @@ except ImportError:
 
 class XfceDesktop(DesktopEnvironment):
     def __init__(self):
-        self.wallpaper_dir = CONFIG_PATHS.get("xfce_wallpaper_dir")
+        self.wallpaper_dir = str(CONFIG_PATHS["xfce_wallpaper_dir"])
         self.observer = None
         self.running = False
         self.keys = {"gtk": "/Net/ThemeName", "icon": "/Net/IconThemeName"}

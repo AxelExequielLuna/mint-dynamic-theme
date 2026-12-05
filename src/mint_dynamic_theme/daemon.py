@@ -1,16 +1,17 @@
-import os
 import logging
-from typing import Optional, Tuple
+import os
+from typing import Iterable, Optional, Tuple
 
-from .config import MANUAL_WALL
 from .color import ColorService
-from .theme import ThemeService
+from .config import CONFIG_MANAGER, MANUAL_WALL
 from .desktop.base import DesktopEnvironment
 from .desktop.cinnamon import CinnamonDesktop
 from .desktop.mate import MateDesktop
 from .desktop.xfce import XfceDesktop
+from .theme import ThemeService
 
 log = logging.getLogger("mint-dynamic-theme")
+
 
 class Daemon:
     def __init__(self):
@@ -19,7 +20,7 @@ class Daemon:
         self.paused: bool = False
         self.running: bool = True
         self.desktop_env = self._detect_desktop()
-        
+
     def _detect_desktop(self) -> DesktopEnvironment:
         de = os.getenv("XDG_CURRENT_DESKTOP", "").lower()
         if "cinnamon" in de:
@@ -43,7 +44,7 @@ class Daemon:
         signal.signal(signal.SIGTERM, sigterm_handler)
 
         try:
-            self._process() # Initial run
+            self._process()  # Initial run
             self.desktop_env.monitor_changes(self._process)
         except KeyboardInterrupt:
             self.stop()
@@ -54,35 +55,49 @@ class Daemon:
         self.running = False
         self.desktop_env.stop_monitoring()
 
-    def force_apply(self, color: str) -> Tuple[bool, str]:
+    def _resolve_theme(self, wallpaper: str) -> Tuple[Optional[str], bool]:
+        """Returns ``(theme_name, is_manual)`` for a wallpaper."""
+        manual_color = MANUAL_WALL.get_for_wallpaper(wallpaper)
+        if manual_color:
+            return manual_color.capitalize(), True
+
+        rgb = ColorService.get_dominant_color(wallpaper)
+        if not rgb:
+            return None, False
+        return ColorService.get_theme_name_for_color(*rgb), False
+
+    def _apply_theme(
+        self, theme_name: str, kinds: Optional[Iterable[str]] = None
+    ) -> bool:
+        applied = ThemeService.apply_theme_set(self.desktop_env, theme_name, kinds=kinds)
+        if applied:
+            self.last_theme = theme_name
+            return True
+        return False
+
+    def force_apply(
+        self,
+        color: str,
+        remember: bool = True,
+        kinds: Optional[Iterable[str]] = None,
+    ) -> Tuple[bool, str]:
         """Applies a theme for the current wallpaper manually.
 
-        Registers the wallpaper->color association and applies the theme right
-        away. Returns (applied_any, wallpaper_path).
+        Optionally registers the wallpaper->color association and applies the
+        theme right away. Returns ``(applied_any, wallpaper_path)``.
         """
-        from .config import MANUAL_WALL
-
         color = color.capitalize()
         wallpaper = self.desktop_env.get_wallpaper()
         if not wallpaper:
             return False, ""
 
-        MANUAL_WALL.add_wall(wallpaper, color)
+        if remember:
+            MANUAL_WALL.add_wall(wallpaper, color)
 
-        themes = ThemeService.get_themes_for_color(color)
-        applied_any = False
-        for kind, name in themes.items():
-            if ThemeService.theme_exists(kind, name):
-                if self.desktop_env.apply_theme(kind, name):
-                    applied_any = True
-
-        if applied_any:
-            ThemeService.notify_change(color)
-
-        return applied_any, wallpaper
+        applied = self._apply_theme(color, kinds=kinds)
+        return applied, wallpaper
 
     def _process(self) -> None:
-        from .config import CONFIG_MANAGER
         if CONFIG_MANAGER.get_paused() or not self.running:
             return
 
@@ -91,53 +106,15 @@ class Daemon:
             if not wallpaper or wallpaper == self.last_wallpaper:
                 return
 
-            self.last_wallpaper = wallpaper # Update immediately to avoid recursion
-            
-            # Check manual override
-            
-            # Simple normalization for comparison
-            def norm(p):
-                 return os.path.normcase(os.path.realpath(p)) if p else ""
-            
-            is_manual = False
-            theme_name = None
-            
-            # Check if this specific wallpaper has a manual override
-            # The manual logic in original code was complex (checking history).
-            # Here we simplify: get manual wall history, find if THIS wallpaper is there.
-            
-            # Rationale derived from the original behavior:
-            # "Search the history for the most recent entry matching this wallpaper."
-            reversed_history = list(reversed(MANUAL_WALL.get_history()))
-            for entry in reversed_history:
-                wp = entry.get("wallpaper")
-                if wp and norm(wp) == norm(wallpaper):
-                    if entry.get("color"):
-                        theme_name = entry.get("color").capitalize()
-                        is_manual = True
-                        break
-            
-            if not is_manual:
-                rgb = ColorService.get_dominant_color(wallpaper)
-                if not rgb:
-                    return
-                theme_name = ColorService.get_theme_name_for_color(*rgb)
+            # Update immediately to avoid recursion from monitor callbacks.
+            self.last_wallpaper = wallpaper
 
-            if theme_name and theme_name != self.last_theme:
-                log.info(f"Applying theme color: {theme_name} (Manual: {is_manual})")
-                
-                themes = ThemeService.get_themes_for_color(theme_name)
-                applied_any = False
-                
-                # Apply gtk, icon, desktop themes
-                for kind, name in themes.items():
-                    if ThemeService.theme_exists(kind, name):
-                        if self.desktop_env.apply_theme(kind, name):
-                            applied_any = True
-                
-                if applied_any:
-                    ThemeService.notify_change(theme_name)
-                    self.last_theme = theme_name
-                    
+            theme_name, is_manual = self._resolve_theme(wallpaper)
+            if not theme_name or theme_name == self.last_theme:
+                return
+
+            log.info(f"Applying theme color: {theme_name} (Manual: {is_manual})")
+            self._apply_theme(theme_name)
+
         except Exception as e:
             log.error(f"Error processing wallpaper change: {e}", exc_info=True)
