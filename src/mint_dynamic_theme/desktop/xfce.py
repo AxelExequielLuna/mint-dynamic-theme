@@ -26,13 +26,14 @@ class XfceDesktop(DesktopEnvironment):
         self.wallpaper_dir = str(CONFIG_PATHS["xfce_wallpaper_dir"])
         self.observer = None
         self.proc = None
+        self.theme_proc = None
         self.running = False
         self.keys = {"gtk": "/Net/ThemeName", "icon": "/Net/IconThemeName"}
 
-    def _xfconf_get(self, prop: str) -> Optional[str]:
+    def _xfconf_get(self, prop: str, channel: Optional[str] = None) -> Optional[str]:
         try:
             result = subprocess.run(
-                ["xfconf-query", "-c", self.CHANNEL, "-p", prop],
+                ["xfconf-query", "-c", channel or self.CHANNEL, "-p", prop],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -184,8 +185,68 @@ class XfceDesktop(DesktopEnvironment):
         log.warning("Falling back to cache-directory monitoring for XFCE")
         self._watchdog_monitor(callback)
 
+    def get_theme(self, theme_type: str) -> Optional[str]:
+        prop = self.keys.get(theme_type)
+        if not prop:
+            return None
+        return self._xfconf_get(prop, channel="xsettings")
+
+    def monitor_theme_changes(self, callback) -> None:
+        """Watches ``xfconf`` xsettings for manual GTK/icon theme changes."""
+        self.running = True
+        try:
+            self.theme_proc = subprocess.Popen(
+                ["xfconf-query", "-c", "xsettings", "-m"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        except Exception as e:
+            log.warning("xfconf theme monitor is not available: %s", e)
+            return
+
+        stdout = self.theme_proc.stdout
+        if stdout is None:
+            return
+
+        try:
+            for line in stdout:
+                if not self.running:
+                    break
+                kind = None
+                prop = None
+                if "/Net/ThemeName" in line:
+                    kind, prop = "gtk", "/Net/ThemeName"
+                elif "/Net/IconThemeName" in line:
+                    kind, prop = "icon", "/Net/IconThemeName"
+                if kind is None or prop is None:
+                    continue
+                value = line.split(prop, 1)[1].strip().strip("'\"")
+                if not value:
+                    continue
+                try:
+                    callback(kind, value)
+                except Exception as e:
+                    log.error("Theme change callback failed: %s", e)
+        finally:
+            self._stop_theme_proc()
+
+    def _stop_theme_proc(self) -> None:
+        proc = self.theme_proc
+        self.theme_proc = None
+        if proc is None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        except Exception:
+            pass
+
     def stop_monitoring(self) -> None:
         self.running = False
+        self._stop_theme_proc()
         if self.proc:
             self.proc.terminate()
             try:

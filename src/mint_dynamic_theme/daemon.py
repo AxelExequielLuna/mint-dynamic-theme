@@ -30,6 +30,8 @@ class Daemon:
         self.last_mode: Optional[str] = None
         self._timer_stop = threading.Event()
         self._timer_thread: Optional[threading.Thread] = None
+        self._theme_thread: Optional[threading.Thread] = None
+        self._applying_until = 0.0
         try:
             self.last_mode = self._current_mode()
         except Exception:
@@ -67,6 +69,7 @@ class Daemon:
 
             self._process()  # Initial run
             self._start_scheduler()
+            self._start_theme_monitor()
             backoff = 1
             while self.running:
                 started = time.monotonic()
@@ -97,6 +100,7 @@ class Daemon:
             self.stop()
         finally:
             self._stop_scheduler()
+            self._stop_theme_monitor()
             if self.ipc_server is not None:
                 self.ipc_server.stop()
                 self.ipc_server = None
@@ -135,6 +139,75 @@ class Daemon:
         except Exception as e:
             log.warning("Could not resolve mode (%s); using dark", e)
             return "dark"
+
+    def _start_theme_monitor(self) -> None:
+        """Starts watching desktop theme settings to learn manual overrides."""
+        if self._theme_thread is not None:
+            return
+        monitor = getattr(type(self.desktop_env), "monitor_theme_changes", None)
+        if monitor is None or monitor is DesktopEnvironment.monitor_theme_changes:
+            return
+        self._theme_thread = threading.Thread(
+            target=self._theme_monitor_loop, name="mdt-theme-monitor", daemon=True
+        )
+        self._theme_thread.start()
+
+    def _stop_theme_monitor(self) -> None:
+        thread = self._theme_thread
+        self._theme_thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=3)
+
+    def _theme_monitor_loop(self) -> None:
+        backoff = 2
+        while self.running:
+            started = time.monotonic()
+            try:
+                self.desktop_env.monitor_theme_changes(self._on_theme_change)
+            except Exception as e:
+                log.error("Theme monitor error: %s", e, exc_info=True)
+
+            if not self.running:
+                break
+
+            if time.monotonic() - started > 60:
+                backoff = 2
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 30)
+
+    def _on_theme_change(self, kind: str, value: str) -> None:
+        """Learns a wallpaper -> color association from a manual change."""
+        if not self.running or CONFIG_MANAGER.get_paused():
+            return
+        if not CONFIG_MANAGER.get_learn_overrides():
+            return
+        # Ignore the changes that MDT itself just applied.
+        if time.monotonic() < self._applying_until:
+            return
+
+        wallpaper = self.desktop_env.get_wallpaper()
+        if not wallpaper or is_excluded(wallpaper, CONFIG_MANAGER.get_exclusions()):
+            return
+
+        color = ThemeService.color_for_theme(
+            value,
+            profile=CONFIG_MANAGER.get_theme_profile(),
+            mode=self._current_mode(),
+        )
+        if not color:
+            return
+        if MANUAL_WALL.get_for_wallpaper(wallpaper) == color:
+            return
+
+        log.info(
+            "Learning manual override: %s -> %s (%s=%s)",
+            wallpaper,
+            color,
+            kind,
+            value,
+        )
+        MANUAL_WALL.add_wall(wallpaper, color)
+        self.last_theme = color
 
     def status_snapshot(self) -> Dict[str, Any]:
         return {
@@ -230,6 +303,8 @@ class Daemon:
             apply = CONFIG_MANAGER.get_apply()
             kinds = [kind for kind in ("gtk", "icon", "desktop") if apply.get(kind, True)]
 
+        # Any theme event during the next two seconds is caused by MDT.
+        self._applying_until = time.monotonic() + 2.0
         applied = ThemeService.apply_theme_set(
             self.desktop_env,
             theme_name,
