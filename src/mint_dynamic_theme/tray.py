@@ -1,7 +1,14 @@
 import logging
 import os
+import subprocess
 
-from .i18n import _, preload_catalogs
+from .config import CONFIG_MANAGER, CONFIG_PATHS, MANUAL_WALL
+from .daemon import Daemon
+from .i18n import _, available_languages, current_lang, preload_catalogs
+from .ipc import try_request
+from .metadata import APP_INFO
+from .theme import ThemeService
+from .utils import get_daemon_status
 
 # Set up logging
 log = logging.getLogger("mint-dynamic-theme")
@@ -19,12 +26,6 @@ try:
 except ImportError as e:
     GUI_AVAILABLE = False
     log.warning(f"GUI Libraries not available: {e}")
-
-from .config import CONFIG_MANAGER, MANUAL_WALL
-from .daemon import Daemon
-from .metadata import APP_INFO
-from .theme import THEME_MAPPING
-from .utils import get_daemon_status
 
 
 def manage_autostart_desktop_file(enabled: bool) -> None:
@@ -68,6 +69,59 @@ def manage_autostart_desktop_file(enabled: bool) -> None:
                 log.error(f"Error removing autostart file: {e}")
 
 
+MODE_LABELS = {
+    "dark": "Dark",
+    "light": "Light",
+    "auto": "Auto",
+    "schedule": "Scheduled",
+}
+
+
+def wallpaper_basename(path) -> str:
+    """Returns the wallpaper file name for display."""
+    return os.path.basename(path) if path else ""
+
+
+def status_snapshot() -> dict:
+    """Returns the live daemon snapshot, with a file-based fallback."""
+    data = try_request("status")
+    if isinstance(data, dict):
+        return data
+
+    info = get_daemon_status()
+    return {
+        "status": info.get("status", "unknown"),
+        "paused": CONFIG_MANAGER.get_paused(),
+        "wallpaper": None,
+        "theme": None,
+        "mode": CONFIG_MANAGER.get_mode(),
+        "profile": CONFIG_MANAGER.get_theme_profile(),
+    }
+
+
+def describe_status(snapshot: dict) -> dict:
+    """Turns a daemon snapshot into tray-ready display strings."""
+    running = snapshot.get("status") == "running"
+    paused = bool(snapshot.get("paused"))
+    if running and paused:
+        state = _("State: Paused")
+    elif running:
+        state = _("State: Active")
+    else:
+        state = _("State: Not Running")
+
+    mode = str(snapshot.get("mode") or CONFIG_MANAGER.get_mode())
+    return {
+        "running": running,
+        "paused": paused,
+        "state": state,
+        "wallpaper": wallpaper_basename(snapshot.get("wallpaper")),
+        "theme": snapshot.get("theme") or "",
+        "mode": MODE_LABELS.get(mode, mode),
+        "profile": snapshot.get("profile") or CONFIG_MANAGER.get_theme_profile(),
+    }
+
+
 class MDTTrayApp:
     def __init__(self):
 
@@ -86,8 +140,13 @@ class MDTTrayApp:
 
         # Menu state variables
         self.status_item = None
+        self.wallpaper_item = None
+        self.theme_item = None
         self.pause_item = None
         self.autostart_item = None
+        self.profile_item = None
+        self.mode_item = None
+        self.language_item = None
 
         # Build menu once
         self.menu = self.build_menu()
@@ -116,26 +175,29 @@ class MDTTrayApp:
     def refresh_menu_labels(self) -> None:
         """Updates menu labels from daemon state."""
 
-        status_info = get_daemon_status()
-
-        is_running = status_info["status"] == "running"
-        is_paused = CONFIG_MANAGER.get_paused()
+        state = describe_status(status_snapshot())
 
         if self.status_item:
-            if is_running:
-                if is_paused:
-                    self.status_item.set_label(_("State: Paused ⏸"))
-
-                else:
-                    self.status_item.set_label(_("State: Active 🟢"))
-
-            else:
-                self.status_item.set_label(_("State: Not Running 🔴"))
+            self.status_item.set_label(state["state"])
+        if self.wallpaper_item:
+            self.wallpaper_item.set_label(
+                _("Wallpaper: {name}").format(name=state["wallpaper"] or "—")
+            )
+        if self.theme_item:
+            self.theme_item.set_label(
+                _("Theme: {theme} · {mode}").format(
+                    theme=state["theme"] or "—", mode=state["mode"]
+                )
+            )
+        if self.profile_item:
+            self.profile_item.set_label(
+                _("Profile: {profile}").format(profile=state["profile"])
+            )
 
         if self.pause_item:
-            self.pause_item.set_sensitive(is_running)
+            self.pause_item.set_sensitive(state["running"])
 
-            if is_paused:
+            if state["paused"]:
                 self.pause_item.set_label(_("Resume Monitoring"))
 
             else:
@@ -152,7 +214,26 @@ class MDTTrayApp:
 
         menu.append(self.status_item)
 
+        self.wallpaper_item = Gtk.MenuItem(label=_("Wallpaper: —"))
+        self.wallpaper_item.set_sensitive(False)
+        menu.append(self.wallpaper_item)
+
+        self.theme_item = Gtk.MenuItem(label=_("Theme: —"))
+        self.theme_item.set_sensitive(False)
+        menu.append(self.theme_item)
+
+        self.profile_item = Gtk.MenuItem(label=_("Profile: —"))
+        self.profile_item.set_sensitive(False)
+        menu.append(self.profile_item)
+
         menu.append(Gtk.SeparatorMenuItem())
+
+        # Re-apply now
+        reapply_item = Gtk.MenuItem(label=_("Re-apply Now"))
+
+        reapply_item.connect("activate", self.on_reapply)
+
+        menu.append(reapply_item)
 
         # Pause/Resume
         self.pause_item = Gtk.MenuItem(label=_("Pause Monitoring"))
@@ -166,7 +247,7 @@ class MDTTrayApp:
 
         color_sub = Gtk.Menu()
 
-        for color_name in sorted(THEME_MAPPING.keys()):
+        for color_name in ThemeService.available_colors():
             item = Gtk.MenuItem(label=color_name)
 
             item.connect("activate", self.on_force_color, color_name)
@@ -177,7 +258,42 @@ class MDTTrayApp:
 
         menu.append(color_menu_item)
 
+        # Profile submenu
+        profile_menu_item = Gtk.MenuItem(label=_("Theme Profile"))
+
+        profile_sub = Gtk.Menu()
+
+        for profile_name in ThemeService.available_profiles():
+            item = Gtk.MenuItem(label=profile_name)
+            item.connect("activate", self.on_select_profile, profile_name)
+            profile_sub.append(item)
+
+        profile_menu_item.set_submenu(profile_sub)
+
+        menu.append(profile_menu_item)
+
+        # Mode submenu
+        mode_menu_item = Gtk.MenuItem(label=_("Light/Dark Mode"))
+
+        mode_sub = Gtk.Menu()
+
+        for mode, label in MODE_LABELS.items():
+            item = Gtk.MenuItem(label=_(label))
+            item.connect("activate", self.on_select_mode, mode)
+            mode_sub.append(item)
+
+        mode_menu_item.set_submenu(mode_sub)
+
+        menu.append(mode_menu_item)
+
         menu.append(Gtk.SeparatorMenuItem())
+
+        # Open configuration folder
+        open_config_item = Gtk.MenuItem(label=_("Open Configuration Folder"))
+
+        open_config_item.connect("activate", self.on_open_config)
+
+        menu.append(open_config_item)
 
         # Clear history
         clear_history_item = Gtk.MenuItem(label=_("Clear Wallpaper History"))
@@ -207,6 +323,22 @@ class MDTTrayApp:
 
         menu.append(Gtk.SeparatorMenuItem())
 
+        # Language submenu
+        language_menu_item = Gtk.MenuItem(label=_("Language"))
+
+        language_sub = Gtk.Menu()
+
+        active_lang = current_lang()
+        for lang in available_languages():
+            item = Gtk.CheckMenuItem(label=lang)
+            item.set_active(lang == active_lang)
+            item.connect("activate", self.on_select_language, lang)
+            language_sub.append(item)
+
+        language_menu_item.set_submenu(language_sub)
+
+        menu.append(language_menu_item)
+
         # About
         about_item = Gtk.MenuItem(label=_("About"))
 
@@ -233,37 +365,75 @@ class MDTTrayApp:
 
     def on_toggle_pause(self, menu_item: Gtk.MenuItem) -> None:
 
-        is_paused = CONFIG_MANAGER.get_paused()
+        data = try_request("toggle")
+        if isinstance(data, dict):
+            paused = bool(data.get("paused"))
+        else:
+            paused = not CONFIG_MANAGER.get_paused()
+            CONFIG_MANAGER.set_paused(paused)
+            if not paused:
+                log.info("Resuming theme monitor: forcing wallpaper color check.")
+                try:
+                    GLib.idle_add(Daemon()._process)
+                except Exception as e:
+                    log.error(f"Error executing immediate check on resume: {e}")
 
-        new_state = not is_paused
-
-        CONFIG_MANAGER.set_paused(new_state)
-
-        if not new_state:
-            log.info("Resuming theme monitor: forcing wallpaper color check.")
-
-            try:
-                d = Daemon()
-
-                GLib.idle_add(d._process)
-
-            except Exception as e:
-                log.error(f"Error executing immediate check on resume: {e}")
-
+        log.info("Monitoring %s from tray", "paused" if paused else "resumed")
         self.refresh_menu_labels()
 
     def on_force_color(self, menu_item: Gtk.MenuItem, color_name: str) -> None:
 
         log.info(f"Tray menu forced theme color: {color_name}")
 
+        result = try_request("apply", color=color_name, remember=True)
+        if not isinstance(result, dict):
+            try:
+                applied_any, _wp = Daemon().force_apply(color_name)
+                if applied_any:
+                    log.info(f"Theme successfully applied from Tray: {color_name}")
+            except Exception as e:
+                log.error(f"Error applying forced color from Tray: {e}")
+        self.refresh_menu_labels()
+
+    def on_reapply(self, menu_item: Gtk.MenuItem) -> None:
+        if try_request("reload") is None:
+            try:
+                GLib.idle_add(Daemon()._process)
+            except Exception as e:
+                log.error(f"Error re-applying theme: {e}")
+        self.refresh_menu_labels()
+
+    def on_select_profile(self, menu_item: Gtk.MenuItem, profile: str) -> None:
+        CONFIG_MANAGER.set("theme_profile", profile)
+        try_request("reload")
+        log.info("Theme profile set to %s", profile)
+        self.refresh_menu_labels()
+
+    def on_select_mode(self, menu_item: Gtk.MenuItem, mode: str) -> None:
+        CONFIG_MANAGER.set("mode", mode)
+        try_request("reload")
+        log.info("Light/dark mode set to %s", mode)
+        self.refresh_menu_labels()
+
+    def on_open_config(self, menu_item: Gtk.MenuItem) -> None:
         try:
-            applied_any, _wp = Daemon().force_apply(color_name)
-
-            if applied_any:
-                log.info(f"Theme successfully applied from Tray: {color_name}")
-
+            os.makedirs(str(CONFIG_PATHS["config_dir"]), exist_ok=True)
+            subprocess.Popen(
+                ["xdg-open", str(CONFIG_PATHS["config_dir"])],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         except Exception as e:
-            log.error(f"Error applying forced color from Tray: {e}")
+            log.error(f"Error opening configuration folder: {e}")
+
+    def on_select_language(self, menu_item: Gtk.MenuItem, lang: str) -> None:
+        os.environ["MDT_LANG"] = lang
+        self._rebuild_menu()
+        self.refresh_menu_labels()
+
+    def _rebuild_menu(self) -> None:
+        self.menu = self.build_menu()
+        self.icon.set_primary_menu(self.menu)
 
     def on_clear_history(self, menu_item: Gtk.MenuItem) -> None:
 

@@ -58,8 +58,7 @@ class TestDaemonProcess(unittest.TestCase):
         mock_themes.return_value = self.themes
 
         with patch("mint_dynamic_theme.daemon.MANUAL_WALL") as mock_manual:
-            mock_manual.get_history.return_value = []
-            mock_manual.get_current.return_value = {"wallpaper": None, "color": None}
+            mock_manual.get_for_wallpaper.return_value = None
             with patch(
                 "mint_dynamic_theme.daemon.ThemeService.theme_exists",
                 return_value=True,
@@ -108,13 +107,7 @@ class TestDaemonProcess(unittest.TestCase):
         mock_themes.return_value = self.themes
 
         with patch("mint_dynamic_theme.daemon.MANUAL_WALL") as mock_manual:
-            mock_manual.get_history.return_value = [
-                {"wallpaper": "/tmp/wall.jpg", "color": "Red"}
-            ]
-            mock_manual.get_current.return_value = {
-                "wallpaper": "/tmp/wall.jpg",
-                "color": "Red",
-            }
+            mock_manual.get_for_wallpaper.return_value = "Red"
             with patch(
                 "mint_dynamic_theme.daemon.ThemeService.theme_exists",
                 return_value=True,

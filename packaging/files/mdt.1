@@ -1,0 +1,101 @@
+.TH MDT 1 "December 2026" "Mint Dynamic Theme 4.1.0" "User Commands"
+.SH NAME
+mdt \- change the Linux Mint theme from the current wallpaper color
+.SH SYNOPSIS
+.B mdt
+[\fIOPTIONS\fR] \fICOMMAND\fR [\fIARGS\fR]
+.SH DESCRIPTION
+.B Mint Dynamic Theme
+(MDT) extracts the dominant or most vibrant color of the current wallpaper
+and applies the matching Mint\-Y GTK, icon and desktop themes. It supports
+Cinnamon, MATE and XFCE on Linux Mint.
+.SH COMMANDS
+.TP
+.B start
+Run the monitoring daemon in the foreground.
+.TP
+.B stop
+Stop the daemon.
+.TP
+.B status [--json]
+Show daemon, wallpaper, theme and mode status.
+.TP
+.B list
+List the available theme colors.
+.TP
+.B set \fICOLOR\fR [--once] [--gtk] [--icons] [--desktop]
+Force a color for the current wallpaper. With \fB--once\fR the association is
+not remembered. The part flags restrict which themes are applied.
+.TP
+.B preview [\fICOLOR\fR] [--json]
+Show the color and themes that would be applied, without applying them.
+.TP
+.B pause
+Pause wallpaper monitoring.
+.TP
+.B resume
+Resume wallpaper monitoring.
+.TP
+.B toggle
+Toggle wallpaper monitoring.
+.TP
+.B notify \fIon|off\fR
+Enable or disable desktop notifications.
+.TP
+.B history
+List the stored wallpaper to color associations.
+.TP
+.B clear-history
+Remove every manual wallpaper association.
+.TP
+.B doctor [--json]
+Check the desktop, dependencies, themes, IPC socket and service.
+.TP
+.B config get \fIKEY\fR
+Print a configuration value.
+.TP
+.B config set \fIKEY\fR \fIVALUE\fR
+Validate and store a configuration value. Supported keys include
+\fBnotifications\fR, \fBtray_autostart\fR, \fBpaused\fR, \fBcolor_mode\fR,
+\fBtheme_profile\fR, \fBmode\fR, \fBschedule\fR, \fBapply\fR and
+\fBexclusions\fR.
+.TP
+.B completion \fIbash|zsh\fR
+Print a shell completion script.
+.TP
+.B tray
+Start the native XApp tray icon.
+.TP
+.B tray-autostart \fIon|off\fR
+Enable or disable the tray autostart entry.
+.TP
+.B about
+Print application metadata.
+.SH FILES
+.TP
+.I ~/.config/mint-dynamic-theme/config.json
+Persistent settings.
+.TP
+.I ~/.config/mint-dynamic-theme/themes.json
+Optional user theme profiles.
+.TP
+.I ~/.config/mint-dynamic-theme/wallpaper.json
+Wallpaper to color associations.
+.SH ENVIRONMENT
+.TP
+.B MDT_CONFIG_DIR
+Overrides the configuration directory (useful for tests).
+.TP
+.B MDT_LANG
+Selects the UI language, for example \fBes\fR or \fBen\fR.
+.TP
+.B MDT_COLOR_QUALITY
+Maximum image dimension used for color extraction (100\-1000).
+.TP
+.B MDT_CACHE_SIZE
+Number of cached color results (1\-512).
+.SH SEE ALSO
+The full documentation is available at
+\fIhttps://github.com/AxelExequielLuna/mint-dynamic-theme\fR.
+.SH AUTHOR
+Axel Luna.

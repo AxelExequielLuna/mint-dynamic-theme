@@ -1,8 +1,11 @@
+import json
+import logging
 import os
 import subprocess
-import logging
-from typing import Dict
-from .config import CONFIG_MANAGER
+from functools import lru_cache
+from typing import Dict, Iterable, List, Optional
+
+from .config import CONFIG_MANAGER, CONFIG_PATHS
 from .i18n import _
 
 log = logging.getLogger("mint-dynamic-theme")
@@ -24,16 +27,258 @@ THEME_MAPPING = {
     "Yellow": {"gtk": "Mint-Y-Dark-Sand", "icon": "Mint-Y-Sand", "desktop": "Mint-Y-Dark-Sand"},
 }
 
+
+def _light_variant(name: str) -> str:
+    return name.replace("-Dark", "", 1)
+
+
+def _default_profiles() -> dict:
+    colors = {}
+    for color, dark_names in THEME_MAPPING.items():
+        light_names = {
+            "gtk": _light_variant(dark_names["gtk"]),
+            "icon": dark_names["icon"],
+            "desktop": _light_variant(dark_names["desktop"]),
+        }
+        colors[color] = {"dark": dict(dark_names), "light": light_names}
+    return {
+        "version": 1,
+        "default_profile": "mint-y",
+        "profiles": {
+            "mint-y": {
+                "name": "Mint-Y",
+                "colors": colors,
+            }
+        },
+    }
+
+
+class ThemeResolver:
+    """Resolves ``(color, profile, mode)`` to concrete theme names.
+
+    The built-in Mint-Y profile keeps the historical behaviour. A user file at
+    ``~/.config/mint-dynamic-theme/themes.json`` may add profiles or override
+    the default one.
+    """
+
+    def __init__(self, path: Optional[str] = None):
+        self.path = path or str(CONFIG_PATHS["themes_file"])
+        self._mtime: float = 0
+        self._data: Optional[dict] = None
+
+    def _default(self) -> dict:
+        return _default_profiles()
+
+    def load(self) -> dict:
+        try:
+            mtime = os.path.getmtime(self.path)
+        except OSError:
+            mtime = 0
+
+        if self._data is not None and mtime and mtime <= self._mtime:
+            return self._data
+
+        data = self._default()
+        if mtime:
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    user = json.load(f)
+                if not isinstance(user, dict):
+                    raise ValueError("themes.json must contain an object")
+                profiles = user.get("profiles")
+                if isinstance(profiles, dict):
+                    for name, profile in profiles.items():
+                        if (
+                            isinstance(name, str)
+                            and isinstance(profile, dict)
+                            and isinstance(profile.get("colors"), dict)
+                        ):
+                            data["profiles"][name] = profile
+                default = user.get("default_profile")
+                if isinstance(default, str) and default in data["profiles"]:
+                    data["default_profile"] = default
+            except (OSError, ValueError, json.JSONDecodeError) as e:
+                log.warning("Invalid themes.json (%s); using built-in profiles", e)
+
+        self._mtime = mtime
+        self._data = data
+        return data
+
+    def profiles(self) -> List[str]:
+        return sorted(self.load()["profiles"])
+
+    def default_profile(self) -> str:
+        return self.load().get("default_profile", "mint-y")
+
+    def resolve(
+        self,
+        color: str,
+        profile: Optional[str] = None,
+        mode: str = "dark",
+        fallback: Optional[str] = "Green",
+    ) -> Dict[str, str]:
+        data = self.load()
+        profile_name = profile or data.get("default_profile", "mint-y")
+        profile_data = data["profiles"].get(profile_name)
+        if not isinstance(profile_data, dict):
+            log.warning("Unknown theme profile %r; using default", profile_name)
+            profile_name = data.get("default_profile", "mint-y")
+            profile_data = data["profiles"].get(profile_name, {})
+
+        colors = profile_data.get("colors", {})
+        entry = colors.get(color)
+        if entry is None and fallback:
+            log.warning(
+                "Color %r is not defined in profile %s; using %s",
+                color,
+                profile_name,
+                fallback,
+            )
+            entry = colors.get(fallback)
+
+        if not isinstance(entry, dict):
+            return {}
+
+        variant = entry.get(mode)
+        if not isinstance(variant, dict):
+            variant = entry.get("dark") or entry.get("light")
+        if not isinstance(variant, dict):
+            return {}
+
+        return {
+            kind: str(variant[kind])
+            for kind in ("gtk", "icon", "desktop")
+            if isinstance(variant.get(kind), str)
+        }
+
+    def color_for_theme(
+        self,
+        theme_name: str,
+        profile: Optional[str] = None,
+        mode: Optional[str] = None,
+    ) -> Optional[str]:
+        data = self.load()
+        profile_name = profile or data.get("default_profile", "mint-y")
+        profile_data = data["profiles"].get(profile_name, {})
+        colors = profile_data.get("colors", {})
+        target = theme_name.lower()
+        for color, entry in colors.items():
+            if not isinstance(entry, dict):
+                continue
+            variants = [entry.get(mode)] if mode else []
+            variants.extend([entry.get("dark"), entry.get("light")])
+            for variant in variants:
+                if isinstance(variant, dict):
+                    for name in variant.values():
+                        if isinstance(name, str) and name.lower() == target:
+                            return color
+        return None
+
+
+THEME_RESOLVER = ThemeResolver()
+
+
+def _theme_roots(theme_type: str) -> list:
+    """Returns every directory where a theme of this type may live."""
+    share_name = "icons" if theme_type == "icon" else "themes"
+    legacy_name = ".icons" if theme_type == "icon" else ".themes"
+
+    roots = []
+    data_home = os.getenv("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+    roots.append(os.path.join(data_home, share_name))
+    roots.append(os.path.expanduser(f"~/{legacy_name}"))
+
+    data_dirs = os.getenv("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+    for base in data_dirs.split(":"):
+        if base:
+            roots.append(os.path.join(base, share_name))
+
+    # Preserve order while removing duplicates.
+    seen = set()
+    unique = []
+    for root in roots:
+        if root not in seen:
+            seen.add(root)
+            unique.append(root)
+    return unique
+
+
 class ThemeService:
     @staticmethod
+    @lru_cache(maxsize=128)
     def theme_exists(theme_type: str, theme_name: str) -> bool:
-        base_dir = "/usr/share/themes" if theme_type in ["gtk", "desktop"] else "/usr/share/icons"
-        theme_path = os.path.join(base_dir, theme_name)
-        return os.path.exists(theme_path) and os.path.isdir(theme_path)
+        if not theme_name or os.path.basename(theme_name) != theme_name:
+            return False
+        return any(
+            os.path.isdir(os.path.join(root, theme_name))
+            for root in _theme_roots(theme_type)
+        )
 
     @staticmethod
-    def get_themes_for_color(color_name: str) -> Dict[str, str]:
-        return THEME_MAPPING.get(color_name, THEME_MAPPING["Green"])
+    def get_themes_for_color(
+        color_name: str,
+        profile: Optional[str] = None,
+        mode: Optional[str] = None,
+        fallback: Optional[str] = "Green",
+    ) -> Dict[str, str]:
+        resolved_mode = mode or str(CONFIG_MANAGER.get("mode", "dark"))
+        if resolved_mode not in ("dark", "light"):
+            resolved_mode = "dark"
+        return THEME_RESOLVER.resolve(
+            color_name, profile=profile, mode=resolved_mode, fallback=fallback
+        )
+
+    @staticmethod
+    def available_colors(profile: Optional[str] = None) -> list:
+        data = THEME_RESOLVER.load()
+        profile_name = profile or data.get("default_profile", "mint-y")
+        profile_data = data["profiles"].get(profile_name, {})
+        colors = profile_data.get("colors", {})
+        return sorted(colors or THEME_MAPPING.keys())
+
+    @staticmethod
+    def available_profiles() -> list:
+        return THEME_RESOLVER.profiles()
+
+    @staticmethod
+    def color_for_theme(
+        theme_name: str, profile: Optional[str] = None, mode: Optional[str] = None
+    ) -> Optional[str]:
+        return THEME_RESOLVER.color_for_theme(theme_name, profile=profile, mode=mode)
+
+    @staticmethod
+    def apply_theme_set(
+        desktop,
+        color_name: str,
+        kinds: Optional[Iterable[str]] = None,
+        notify: bool = True,
+        profile: Optional[str] = None,
+        mode: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Applies the themes for a color and returns the applied mapping.
+
+        ``kinds`` may restrict the operation to ``gtk``, ``icon`` and/or
+        ``desktop``. Missing themes are skipped with a warning.
+        """
+        selected = set(kinds) if kinds is not None else None
+        themes = ThemeService.get_themes_for_color(
+            color_name, profile=profile, mode=mode
+        )
+        applied: Dict[str, str] = {}
+
+        for kind, name in themes.items():
+            if selected is not None and kind not in selected:
+                continue
+            if not ThemeService.theme_exists(kind, name):
+                log.warning("Theme %s for %s is not installed; skipping", name, kind)
+                continue
+            if desktop.apply_theme(kind, name):
+                applied[kind] = name
+
+        if applied and notify:
+            ThemeService.notify_change(color_name)
+
+        return applied
 
     @staticmethod
     def notify_change(color: str):
@@ -41,8 +286,9 @@ class ThemeService:
             try:
                 subprocess.run(
                     ["notify-send", _("Dynamic Theme"), _("Theme applied: {color}").format(color=color)],
-                    check=False, timeout=5,
-                    capture_output=True
+                    check=False,
+                    timeout=5,
+                    capture_output=True,
                 )
             except Exception as e:
                 log.error(f"Error sending notification: {e}")
