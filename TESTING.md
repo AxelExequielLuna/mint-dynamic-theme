@@ -5,9 +5,9 @@ Since the environment is managed externally and we are avoiding `venv` for the f
 ## Prerequisite
 Ensure dependencies are installed:
 ```bash
-pip3 install colorthief watchdog --break-system-packages
+pip3 install colorthief watchdog Pillow --break-system-packages
 # OR if you prefer to test without installing to system:
-# pip3 install --user colorthief watchdog
+# pip3 install --user colorthief watchdog Pillow
 ```
 
 ## Running Unit Tests
@@ -19,7 +19,7 @@ python3 -m unittest discover tests
 
 Expected Output:
 ```
-........................................................
+................................................................
 ----------------------------------------------------------------------
 Ran N tests
 
@@ -29,9 +29,31 @@ OK
 Test suites:
 - `test_config.py` — `ManualWallpaper`, `DynamicConfig`
 - `test_core.py` — `ColorService`, `ThemeService`, Cinnamon/XFCE apply
-- `test_daemon.py` — Desktop detection, daemon `_process` (apply, pause, manual override, same-wallpaper)
-- `test_utils.py` — PID file manager, daemon status detection
+- `test_core_extra.py` — content-aware cache, theme lookup roots, manual
+  wallpaper index, env clamping
+- `test_daemon.py` — Desktop detection, daemon `_process` (apply, pause, manual
+  override, same-wallpaper)
 - `test_desktop.py` — `GSettingsDesktop` wallpaper/apply/monitor
+- `test_xfce.py` — `xfconf` wallpaper/monitor parsing and daemon supervision
+- `test_ipc.py` — Unix socket roundtrip, fallback and daemon commands
+- `test_cli.py` — subcommand parsing, `status --json`, `doctor`, `preview`,
+  `config`, `completion`
+- `test_profiles.py` — profile resolution, light/dark variants, scheduling,
+  exclusions, config migration and vibrant palette
+- `test_learning_tray.py` — manual override learning, grace window, tray status
+  helpers and XFCE theme monitor
+- `test_utils.py` — PID file manager, daemon status detection
+
+## Static checks
+
+```bash
+ruff check .
+mypy src/mint_dynamic_theme
+python3 scripts/i18n_tools.py check --strict
+python3 scripts/build/build_deb.py --check
+```
+
+CI runs the same steps on Python 3.10–3.13; mypy is blocking since 4.1.0.
 
 ## i18n verification
 
@@ -66,6 +88,31 @@ python3 scripts/i18n_tools.py update
     ```bash
     python3 -m mint_dynamic_theme.cli --version
     python3 -m mint_dynamic_theme.cli history
-    python3 -m mint_dynamic_theme.cli status
+    python3 -m mint_dynamic_theme.cli status --json
+    python3 -m mint_dynamic_theme.cli doctor
+    python3 -m mint_dynamic_theme.cli preview --json
+    python3 -m mint_dynamic_theme.cli config get paused
     python3 -m mint_dynamic_theme.cli about
     ```
+5.  **Profiles and modes**:
+    ```bash
+    python3 -m mint_dynamic_theme.cli config set theme_profile mint-y
+    python3 -m mint_dynamic_theme.cli config set mode light
+    python3 -m mint_dynamic_theme.cli preview --json   # light variants
+    python3 -m mint_dynamic_theme.cli config set mode dark
+    python3 -m mint_dynamic_theme.cli config set mode schedule
+    python3 -m mint_dynamic_theme.cli config set schedule '{"light_start":"07:00","dark_start":"19:00"}'
+    ```
+6.  **Exclusions and learning**:
+    ```bash
+    python3 -m mint_dynamic_theme.cli config set exclusions '["*/private/*"]'
+    python3 -m mint_dynamic_theme.cli config set learn_overrides on
+    ```
+    Change the GTK theme manually while the wallpaper stays the same and confirm
+    the daemon logs a learned association (`mdt history`).
+7.  **IPC path**:
+    Start the daemon (`python3 -m mint_dynamic_theme.cli start`), then in
+    another terminal run `status --json`, `pause`, `toggle` and `set Red`: they
+    must use the socket. Stop the daemon and repeat; the direct fallback must
+    still work.
+

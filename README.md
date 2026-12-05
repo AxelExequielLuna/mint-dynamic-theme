@@ -4,14 +4,26 @@ A daemon that automatically changes your GTK, Icon, and Desktop theme based on y
 
 ## Features
 - **Automatic Detection**: Extracts dominant color from current wallpaper.
-- **Optimized**: Uses smart resizing to process 4K wallpapers instantly.
+- **Vibrant Palette (opt-in)**: `color_mode=vibrant` scores the palette by
+  saturation and lightness while keeping `dominant` as the default.
+- **Optimized**: Uses smart resizing to process 4K wallpapers instantly and a
+  content-aware cache (`mtime` + size) that invalidates when an image changes.
 - **Multi-DE Support**: Works on Cinnamon, MATE, and XFCE.
 - **Manual Override**: Remember your preferred theme for specific wallpapers.
+- **Learns Your Taste**: If you change the GTK/icon theme by hand, MDT can
+  remember that wallpaper → color association (`learn_overrides`).
+- **Profiles**: Built-in `mint-y` profile plus user profiles via `themes.json`
+  (custom GTK/icon/desktop names per color).
+- **Light/Dark Modes**: `dark`, `light`, `auto` (follows the desktop preference)
+  and `schedule` (configurable day/night hours).
+- **Exclusions**: Skip color changes for wallpapers matching glob patterns.
+- **Local Control Socket**: CLI, tray and daemon share state over a per-user
+  Unix socket, with a safe direct fallback when the daemon is stopped.
 
 ## Installation
 
 ### Prerequisites
-- Python 3.6+
+- Python 3.9+
 - `colorthief` (automatically installed)
 - `watchdog` (automatically installed)
 
@@ -107,12 +119,11 @@ You can also build the `.deb` yourself — see *Build the .deb package* below.
    *Note: On recent Debian/Ubuntu/Mint versions, `--break-system-packages` is required to install outside a venv/apt, even for user installs. This is safe for user-level tools.*
 
 3. Install Systemd Service (Optional but recommended for auto-start):
+   The pip installer writes the unit automatically. To install it manually:
    ```bash
    mkdir -p ~/.config/systemd/user/
-   cp packaging/files/mdt.service ~/.config/systemd/user/
-   # Ensure the ExecStart path in mdt.service points to valid `mdt` executable
-   # usually ~/.local/bin/mdt
-   nano ~/.config/systemd/user/mdt.service 
+   sed 's|@MDT_EXEC@|%h/.local/bin/mdt start|' \
+     packaging/files/mdt.service.in > ~/.config/systemd/user/mdt.service
    systemctl --user daemon-reload
    systemctl --user enable --now mdt.service
    ```
@@ -124,15 +135,22 @@ Control the daemon using the `mdt` command:
 - **Version**: `mdt --version` (prints the installed version)
 - **Start**: `mdt start` (starts the daemon process)
 - **Stop**: `mdt stop`
-- **Status**: `mdt status`
+- **Status**: `mdt status [--json]`
+- **Pause/Resume**: `mdt pause`, `mdt resume`, `mdt toggle`
 - **List Themes**: `mdt list`
 - **Manual Override**: `mdt set Red` (Forces 'Red' theme for current wallpaper and remembers it)
+  - `mdt set Red --once` applies it without remembering the wallpaper.
+  - `mdt set Red --gtk --icons` applies only the selected theme parts.
+- **Preview**: `mdt preview [Color] [--json]` shows what would be applied.
+- **Health Check**: `mdt doctor [--json]` verifies the environment and themes.
+- **Configuration**: `mdt config get <key>` / `mdt config set <key> <value>`
 - **History**: `mdt history` (lists the wallpaper→color associations in the history)
 - **Notifications**: `mdt notify on|off`
 - **Clear History**: `mdt clear-history`
 - **About**: `mdt about`
 - **Tray Icon**: `mdt tray` (native XApp tray icon)
 - **Tray Autostart**: `mdt tray-autostart on|off`
+- **Shell Completion**: `mdt completion bash|zsh`
 
 > **Note:** `mdt start` runs the daemon in the **foreground** (blocking).
 > The recommended deployment for auto-start is the systemd user service
@@ -144,6 +162,82 @@ Configuration is stored in `$XDG_CONFIG_HOME/mint-dynamic-theme/`
 Logs are in the same directory at `errors.log`.
 Set `MDT_LOG_LEVEL` (e.g. `DEBUG`, `INFO`) to change the log verbosity
 (defaults to `ERROR`).
+
+Read and write values with validation instead of editing JSON by hand:
+
+```bash
+mdt config get mode
+mdt config set mode schedule
+mdt config set color_mode vibrant
+mdt config set theme_profile mint-y
+mdt config set exclusions '["*/wallpapers/private/*", "login.jpg"]'
+mdt config set schedule '{"light_start": "07:00", "dark_start": "19:00"}'
+mdt config set apply '{"gtk": true, "icon": true, "desktop": true}'
+mdt config set learn_overrides on
+```
+
+Key reference:
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `notifications` | `true`/`false` | `true` | Desktop notifications. |
+| `tray_autostart` | `true`/`false` | `false` | Start the tray with the session. |
+| `paused` | `true`/`false` | `false` | Stop monitoring wallpaper changes. |
+| `color_mode` | `dominant`/`vibrant` | `dominant` | Color extraction strategy. |
+| `theme_profile` | profile name | `mint-y` | Profile from `themes.json`. |
+| `mode` | `dark`/`light`/`auto`/`schedule` | `dark` | Theme variant. |
+| `schedule` | `{light_start,dark_start}` | `07:00`/`19:00` | Used by `mode=schedule`. |
+| `apply` | `{gtk,icon,desktop}` | all `true` | Theme parts to apply. |
+| `exclusions` | list of glob patterns | `[]` | Wallpapers to ignore. |
+| `learn_overrides` | `true`/`false` | `true` | Learn manual theme changes. |
+
+Configuration is versioned (`schema_version: 2`). Existing 4.0.x files are
+migrated in place without losing `notifications`, `tray_autostart` or `paused`.
+
+### Theme profiles (`themes.json`)
+
+Create `~/.config/mint-dynamic-theme/themes.json` to override theme names or
+add profiles. The built-in `mint-y` profile keeps the historical mapping, so a
+missing or invalid file never breaks the daemon. See
+[`docs/guides/configuration.md`](docs/guides/configuration.md) for complete
+examples, including light variants and user profiles.
+
+### Scheduling, exclusions and learning
+
+- `mode=auto` follows `org.gnome.desktop.interface color-scheme` when the
+  desktop exposes it.
+- `mode=schedule` reevaluates every minute and switches between the light and
+  dark intervals without blocking wallpaper monitoring.
+- `exclusions` accepts shell-style globs matched against the full path and the
+  file name (for example `*/private/*` or `login.jpg`).
+- When `learn_overrides=true`, changing the theme by hand records the current
+  wallpaper → color association. MDT ignores the theme events it generated
+  itself using a short grace window.
+
+### IPC and status
+
+When the daemon runs, the CLI and tray talk to it through
+`$XDG_RUNTIME_DIR/mint-dynamic-theme/control.sock` (mode `0600`). If the socket
+is unavailable everything keeps working in direct mode. `mdt status --json`
+returns version, PID, wallpaper, current theme, mode, profile and pause state.
+
+## Troubleshooting
+
+- **Theme does not change on XFCE**: verify `xfconf-query -c xfce4-desktop -l`
+  lists a `last-image` property and that `mdt doctor` reports `xfconf-query` as
+  OK. The daemon also falls back to the XFCE cache directory.
+- **Theme not installed**: `mdt doctor` lists missing themes. Install the
+  matching `mint-y-*` theme or adjust your profile in `themes.json`.
+- **Daemon not detected**: check `mdt status`, then
+  `systemctl --user status mdt`. The unit uses `Restart=always`.
+- **No notifications**: install `libnotify-bin` (`notify-send`) and confirm
+  `mdt config get notifications` is `true`.
+- **Tray missing**: `mdt tray` needs `gir1.2-xapp-1.0`; `mdt doctor` reports it
+  as a warning when unavailable.
+- **Config seems ignored**: `mdt config set` / `mdt config get` validate keys;
+  an invalid `themes.json` is ignored with a warning in `errors.log`.
+- **Reset everything**: stop the daemon, then move
+  `~/.config/mint-dynamic-theme/` aside.
 
 ## Internationalization (i18n)
 
@@ -210,6 +304,20 @@ The version is read from `src/mint_dynamic_theme/__init__.py`. On a version bump
 the script regenerates `requirements.lock`, `packaging/debian/changelog`, the
 `.deb` for every target and `dist/deb/SHA256SUMS-<ver>.txt`. Artifacts land in
 `dist/deb/` (ignored by git).
+
+**Packaging limitation:** the package still declares `Architecture: all`
+because the release assets are published per distribution base and consumed by
+matching repositories. The bundled venv includes compiled dependencies
+(Pillow), so always install the asset built for your base (`ubuntu-24.04`,
+`ubuntu-22.04`, `debian-12`, `debian-13`) instead of copying one across
+distributions. A future release may switch to `Architecture: amd64` and rebuild
+the asset naming accordingly.
+
+## License
+
+Mint Dynamic Theme is free software released under the **GNU Affero General
+Public License v3.0 or later (AGPL-3.0-or-later)**. See [`LICENSE`](LICENSE)
+for the full text.
 
 ## Acknowledgements
 
