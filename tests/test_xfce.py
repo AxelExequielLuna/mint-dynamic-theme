@@ -66,11 +66,15 @@ class TestDaemonSupervision(unittest.TestCase):
         daemon.desktop_env = MagicMock()
 
         with patch.object(daemon, "_process") as process:
-            with patch(
-                "mint_dynamic_theme.daemon.time.sleep",
-                side_effect=lambda _seconds: daemon.stop(),
-            ):
-                daemon.run()
+            with patch("mint_dynamic_theme.daemon.IpcServer") as ipc_server:
+                with patch(
+                    "mint_dynamic_theme.daemon.time.sleep",
+                    side_effect=lambda _seconds: daemon.stop(),
+                ):
+                    daemon.run()
+
+        ipc_server.return_value.start.assert_called_once()
+        ipc_server.return_value.stop.assert_called_once()
 
         process.assert_called()
         daemon.desktop_env.monitor_changes.assert_called_once()

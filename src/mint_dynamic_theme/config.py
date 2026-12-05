@@ -1,7 +1,9 @@
+import fcntl
 import json
 import logging
 import os
-from typing import Any, Dict, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, Optional
 
 log = logging.getLogger("mint-dynamic-theme")
 
@@ -50,6 +52,22 @@ def ensure_config_dir() -> None:
         os.makedirs(CONFIG_DIR, exist_ok=True)
     except OSError as e:
         log.error("Could not create config directory %s: %s", CONFIG_DIR, e)
+
+
+@contextmanager
+def file_lock(path: str, exclusive: bool = True) -> Iterator[None]:
+    """Cross-process advisory lock next to a state file."""
+    ensure_config_dir()
+    lock_path = f"{path}.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 CONFIG_PATHS: Dict[str, Any] = {
@@ -120,22 +138,31 @@ class DynamicConfig:
         with self._lock:
             try:
                 ensure_config_dir()
-                # Write to a temporary file first (atomic write)
-                temp_file = f"{self.file}.tmp"
-                fd = os.open(
-                    temp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
-                )
-                with os.fdopen(fd, "w") as f:
-                    json.dump(self.data, f, indent=2)
+                with file_lock(self.file):
+                    # Write to a temporary file first (atomic write)
+                    temp_file = f"{self.file}.tmp"
+                    fd = os.open(
+                        temp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
+                    )
+                    with os.fdopen(fd, "w") as f:
+                        json.dump(self.data, f, indent=2)
+                        f.flush()
+                        os.fsync(f.fileno())
 
-                # Rename (atomic operation on UNIX)
-                os.replace(temp_file, self.file)
-                self.mtime = os.path.getmtime(self.file)
+                    # Rename (atomic operation on UNIX)
+                    os.replace(temp_file, self.file)
+                    self.mtime = os.path.getmtime(self.file)
 
             except OSError as e:
                 log.error(f"Error saving config: {e}")
             except Exception as e:
                 log.error(f"Unexpected error saving config: {e}", exc_info=True)
+
+    def reload(self) -> None:
+        """Forces a reload from disk, bypassing the mtime shortcut."""
+        with self._lock:
+            self.mtime = 0
+            self.load()
 
     def get_notifications(self) -> bool:
         """Gets the notification state."""
@@ -314,22 +341,31 @@ class ManualWallpaper:
         with self._lock:
             try:
                 ensure_config_dir()
-                temp_file = f"{self.file}.tmp"
-                payload = {"walls": self.history}
-                fd = os.open(
-                    temp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
-                )
-                with os.fdopen(fd, "w") as f:
-                    json.dump(payload, f, indent=2)
+                with file_lock(self.file):
+                    temp_file = f"{self.file}.tmp"
+                    payload = {"walls": self.history}
+                    fd = os.open(
+                        temp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
+                    )
+                    with os.fdopen(fd, "w") as f:
+                        json.dump(payload, f, indent=2)
+                        f.flush()
+                        os.fsync(f.fileno())
 
-                os.replace(temp_file, self.file)
-                try:
-                    self.mtime = os.path.getmtime(self.file)
-                except OSError:
-                    pass
+                    os.replace(temp_file, self.file)
+                    try:
+                        self.mtime = os.path.getmtime(self.file)
+                    except OSError:
+                        pass
 
             except OSError as e:
                 log.error(f"Error saving wall file: {e}")
+
+    def reload(self) -> None:
+        """Forces a reload from disk, bypassing the mtime shortcut."""
+        with self._lock:
+            self.mtime = 0
+            self.load()
 
     def get_current(self) -> dict:
         """Returns the most recent association"""
