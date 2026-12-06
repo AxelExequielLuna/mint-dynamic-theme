@@ -63,6 +63,15 @@ class TestIsMdtProcess(unittest.TestCase):
     @patch(
         "builtins.open",
         mock_open(
+            read_data=b"/usr/bin/python3.12\x00-m\x00mint_dynamic_theme.cli\x00start\x00"
+        ),
+    )
+    def test_mdt_python_312_module(self):
+        self.assertTrue(is_mdt_process(1234))
+
+    @patch(
+        "builtins.open",
+        mock_open(
             read_data=b"/home/user/.local/bin/mdt\x00tray\x00"
         ),
     )

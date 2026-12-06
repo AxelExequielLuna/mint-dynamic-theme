@@ -143,6 +143,17 @@ mdt clear-history           # remove them all
 mdt config set learn_overrides off   # stop learning manual changes
 ```
 
+## Language
+
+```bash
+mdt config set language es
+mdt config set language en
+```
+
+The language is persisted in `config.json` and used by the CLI, tray and
+notifications. `MDT_LANG` still overrides it for one-off runs, and the tray
+**Settings…** window changes both at once.
+
 ## Environment variables
 
 | Variable | Effect |

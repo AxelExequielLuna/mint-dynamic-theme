@@ -30,6 +30,14 @@ class TestColorService(unittest.TestCase):
         self.assertEqual(ColorService.get_theme_name_for_color(0, 255, 0), "Green")
         self.assertEqual(ColorService.get_theme_name_for_color(50, 50, 50), "Grey") # Dark
 
+    def test_violet_gap_maps_to_purple(self):
+        # Hue 280-300 used to fall through to Green.
+        self.assertEqual(ColorService.get_theme_name_for_color(170, 0, 255), "Purple")
+
+    def test_dark_orange_maps_to_brown(self):
+        # Orange with a low lightness must map to Brown, not Sand.
+        self.assertEqual(ColorService.get_theme_name_for_color(102, 68, 0), "Brown")
+
 class TestThemeService(unittest.TestCase):
     def test_get_themes(self):
         themes = ThemeService.get_themes_for_color("Red")
@@ -38,6 +46,13 @@ class TestThemeService(unittest.TestCase):
         # Test fallback
         themes = ThemeService.get_themes_for_color("NonExistent")
         self.assertEqual(themes["gtk"], "Mint-Y-Dark")
+
+    def test_theme_exists_cache_can_be_cleared(self):
+        ThemeService.clear_cache()
+        self.assertFalse(ThemeService.theme_exists("gtk", "MDT-Test-Missing"))
+        self.assertEqual(ThemeService.theme_exists.cache_info().currsize, 1)
+        ThemeService.clear_cache()
+        self.assertEqual(ThemeService.theme_exists.cache_info().currsize, 0)
 
 class TestDesktopEnvironments(unittest.TestCase):
     @patch("subprocess.run")

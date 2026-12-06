@@ -7,6 +7,7 @@ from typing import Dict, Iterable, List, Optional
 
 from .config import CONFIG_MANAGER, CONFIG_PATHS
 from .i18n import _
+from .schedule import resolve_mode
 
 log = logging.getLogger("mint-dynamic-theme")
 
@@ -215,6 +216,11 @@ class ThemeService:
         )
 
     @staticmethod
+    def clear_cache() -> None:
+        """Forget cached theme lookups, e.g. after installing a new theme."""
+        ThemeService.theme_exists.cache_clear()
+
+    @staticmethod
     def get_themes_for_color(
         color_name: str,
         profile: Optional[str] = None,
@@ -223,7 +229,12 @@ class ThemeService:
     ) -> Dict[str, str]:
         resolved_mode = mode or str(CONFIG_MANAGER.get("mode", "dark"))
         if resolved_mode not in ("dark", "light"):
-            resolved_mode = "dark"
+            try:
+                resolved_mode = resolve_mode(
+                    CONFIG_MANAGER.get_mode(), CONFIG_MANAGER.get_schedule()
+                )
+            except Exception:
+                resolved_mode = "dark"
         return THEME_RESOLVER.resolve(
             color_name, profile=profile, mode=resolved_mode, fallback=fallback
         )
