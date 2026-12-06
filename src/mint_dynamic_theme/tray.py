@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
+from typing import Optional
 
 from .config import CONFIG_MANAGER, CONFIG_PATHS, MANUAL_WALL
 from .daemon import Daemon
 from .i18n import _, available_languages, current_lang, preload_catalogs
 from .ipc import try_request
 from .metadata import APP_INFO
+from .schedule import parse_hhmm
 from .theme import ThemeService
 from .utils import get_daemon_status
 
@@ -30,53 +33,128 @@ except ImportError as e:
     log.warning(f"GUI Libraries not available: {e}")
 
 
+AUTOSTART_BASENAME = "mdt-tray.desktop"
+SYSTEM_AUTOSTART = f"/etc/xdg/autostart/{AUTOSTART_BASENAME}"
+AUTOSTART_EXEC = "sh -c 'systemctl --user start mdt 2>/dev/null; exec mdt tray'"
+
+WALLPAPER_MAX_CHARS = 38
+THEME_MAX_CHARS = 38
+
+MODE_LABELS = ("dark", "light", "auto", "schedule")
+
+COLOR_MODE_LABELS = ("dominant", "vibrant")
+
+
+def mode_label(mode: str) -> str:
+    """Localized display name for a light/dark mode."""
+    return {
+        "dark": _("Dark"),
+        "light": _("Light"),
+        "auto": _("Auto"),
+        "schedule": _("Scheduled"),
+    }.get(mode, mode)
+
+
+def color_mode_label(color_mode: str) -> str:
+    """Localized display name for the color extraction strategy."""
+    return {
+        "dominant": _("Dominant"),
+        "vibrant": _("Vibrant"),
+    }.get(color_mode, color_mode)
+
+
+def _user_autostart_path() -> str:
+    return os.path.join(
+        os.path.expanduser("~"), ".config", "autostart", AUTOSTART_BASENAME
+    )
+
+
+def _autostart_content(enabled: bool) -> str:
+    hidden = "false" if enabled else "true"
+    autostart = "true" if enabled else "false"
+    no_display = "false" if enabled else "true"
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Mint Dynamic Theme Tray\n"
+        f"Comment={_('System tray for Mint Dynamic Theme')}\n"
+        f"Exec={AUTOSTART_EXEC}\n"
+        "Icon=mint-dynamic-theme\n"
+        "Terminal=false\n"
+        f"X-GNOME-Autostart-enabled={autostart}\n"
+        f"Hidden={hidden}\n"
+        f"NoDisplay={no_display}\n"
+        "Categories=Utility;Settings;\n"
+    )
+
+
+def _desktop_entry_values(path: str) -> dict:
+    values: dict = {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+    except OSError:
+        return {}
+    return values
+
+
+def is_autostart_file_enabled(path: str) -> bool:
+    """Returns whether an XDG autostart desktop file is active."""
+    if not os.path.exists(path):
+        return False
+    values = _desktop_entry_values(path)
+    if values.get("Hidden", "").lower() == "true":
+        return False
+    if values.get("X-GNOME-Autostart-enabled", "").lower() == "false":
+        return False
+    return True
+
+
+def tray_autostart_enabled() -> bool:
+    """Effective tray autostart state, including the packaged system file."""
+    user_file = _user_autostart_path()
+    if os.path.exists(user_file):
+        return is_autostart_file_enabled(user_file)
+    if os.path.exists(SYSTEM_AUTOSTART):
+        return True
+    return CONFIG_MANAGER.get_tray_autostart()
+
+
 def manage_autostart_desktop_file(enabled: bool) -> None:
-    """Creates or removes the XDG Autostart .desktop file for the tray icon."""
+    """Creates or disables the XDG Autostart entry for the tray icon.
 
-    autostart_dir = os.path.expanduser("~/.config/autostart")
-    desktop_file = os.path.join(autostart_dir, "mdt-tray.desktop")
+    Disabling writes a ``Hidden=true`` override instead of deleting the file,
+    so the system-wide autostart entry installed by the .deb package is also
+    honoured.
+    """
 
-    if enabled:
-        try:
-            os.makedirs(autostart_dir, exist_ok=True)
-
-            content = (
-                "[Desktop Entry]\n"
-                "Type=Application\n"
-                "Exec=mdt tray\n"
-                "Hidden=false\n"
-                "NoDisplay=false\n"
-                "X-GNOME-Autostart-enabled=true\n"
-                "Name=Mint Dynamic Theme Tray\n"
-                f"Comment={_('System tray for Mint Dynamic Theme')}\n"
-                "Icon=preferences-desktop-wallpaper\n"
-                "Categories=Utility;Settings;\n"
-            )
-
-            with open(desktop_file, "w") as f:
-                f.write(content)
-
-            log.info(f"Created autostart file: {desktop_file}")
-
-        except Exception as e:
-            log.error(f"Error creating autostart file: {e}")
-
-    else:
-        if os.path.exists(desktop_file):
-            try:
-                os.remove(desktop_file)
-                log.info(f"Removed autostart file: {desktop_file}")
-
-            except Exception as e:
-                log.error(f"Error removing autostart file: {e}")
+    desktop_file = _user_autostart_path()
+    try:
+        os.makedirs(os.path.dirname(desktop_file), exist_ok=True)
+        temp_file = f"{desktop_file}.tmp"
+        with open(temp_file, "w", encoding="utf-8") as handle:
+            handle.write(_autostart_content(enabled))
+        os.replace(temp_file, desktop_file)
+        log.info("Tray autostart %s: %s", "enabled" if enabled else "disabled", desktop_file)
+    except Exception as e:
+        log.error("Error updating autostart file: %s", e)
 
 
-MODE_LABELS = {
-    "dark": "Dark",
-    "light": "Light",
-    "auto": "Auto",
-    "schedule": "Scheduled",
-}
+def ellipsize(text: str, max_chars: int = WALLPAPER_MAX_CHARS) -> str:
+    """Shortens a label in the middle so long wallpapers cannot widen the menu."""
+    text = str(text or "")
+    if max_chars <= 1 or len(text) <= max_chars:
+        return text
+    keep = max_chars - 1
+    head = (keep + 1) // 2
+    tail = keep - head
+    suffix = text[-tail:] if tail else ""
+    return f"{text[:head]}…{suffix}"
 
 
 def wallpaper_basename(path) -> str:
@@ -84,15 +162,42 @@ def wallpaper_basename(path) -> str:
     return os.path.basename(path) if path else ""
 
 
-def status_snapshot() -> dict:
+def demo_snapshot() -> dict:
+    """Fake but realistic snapshot used by ``mdt tray --test``."""
+    return {
+        "status": "running",
+        "running": True,
+        "paused": False,
+        "version": APP_INFO["version"],
+        "pid": 4242,
+        "wallpaper": (
+            "/home/user/Pictures/this-is-a-very-long-wallpaper-name-that-"
+            "would-overflow-the-tray-popup.jpg"
+        ),
+        "theme": "Blue",
+        "mode": "schedule",
+        "color_mode": "dominant",
+        "profile": "mint-y",
+    }
+
+
+def status_snapshot(demo: bool = False) -> dict:
     """Returns the live daemon snapshot, with a file-based fallback."""
+    if demo or os.getenv("MDT_TRAY_DEMO"):
+        return demo_snapshot()
+
     data = try_request("status")
     if isinstance(data, dict):
+        # Older daemons only reported ``running``; make the payload uniform.
+        data.setdefault("status", "running" if data.get("running") else "stopped")
+        data.setdefault("running", data.get("status") == "running")
         return data
 
     info = get_daemon_status()
+    running = info.get("status") == "running"
     return {
         "status": info.get("status", "unknown"),
+        "running": running,
         "paused": CONFIG_MANAGER.get_paused(),
         "wallpaper": None,
         "theme": None,
@@ -103,7 +208,7 @@ def status_snapshot() -> dict:
 
 def describe_status(snapshot: dict) -> dict:
     """Turns a daemon snapshot into tray-ready display strings."""
-    running = snapshot.get("status") == "running"
+    running = bool(snapshot.get("running", snapshot.get("status") == "running"))
     paused = bool(snapshot.get("paused"))
     if running and paused:
         state = _("State: Paused")
@@ -113,24 +218,30 @@ def describe_status(snapshot: dict) -> dict:
         state = _("State: Not Running")
 
     mode = str(snapshot.get("mode") or CONFIG_MANAGER.get_mode())
+    theme = str(snapshot.get("theme") or "")
     return {
         "running": running,
         "paused": paused,
         "state": state,
-        "wallpaper": wallpaper_basename(snapshot.get("wallpaper")),
-        "theme": snapshot.get("theme") or "",
-        "mode": MODE_LABELS.get(mode, mode),
+        "wallpaper": ellipsize(
+            wallpaper_basename(snapshot.get("wallpaper")), WALLPAPER_MAX_CHARS
+        ),
+        "theme": ellipsize(theme, THEME_MAX_CHARS),
+        "mode": mode_label(mode),
         "profile": snapshot.get("profile") or CONFIG_MANAGER.get_theme_profile(),
     }
 
 
 class MDTTrayApp:
-    def __init__(self):
+    def __init__(self, demo: bool = False):
 
         if not GUI_AVAILABLE:
             raise RuntimeError(
                 "GUI Gtk/XApp libraries are not available on this system."
             )
+
+        self.demo = bool(demo or os.getenv("MDT_TRAY_DEMO"))
+        self._settings_window: Optional[MDTSettingsWindow] = None
 
         # Native XApp tray icon
         self.icon = XApp.StatusIcon()
@@ -138,17 +249,14 @@ class MDTTrayApp:
         self.icon.set_name("mint-dynamic-theme")
         self.icon.set_label("MDT")
         self.icon.set_tooltip_text("Mint Dynamic Theme")
-        self.icon.set_icon_name("preferences-desktop-wallpaper")
+        self.icon.set_icon_name("mint-dynamic-theme")
 
         # Menu state variables
-        self.status_item = None
-        self.wallpaper_item = None
-        self.theme_item = None
-        self.pause_item = None
-        self.autostart_item = None
-        self.profile_item = None
-        self.mode_item = None
-        self.language_item = None
+        self.status_item: Optional[Gtk.MenuItem] = None
+        self.wallpaper_item: Optional[Gtk.MenuItem] = None
+        self.theme_item: Optional[Gtk.MenuItem] = None
+        self.start_item: Optional[Gtk.MenuItem] = None
+        self.pause_item: Optional[Gtk.MenuItem] = None
 
         # Build menu once
         self.menu = self.build_menu()
@@ -174,10 +282,14 @@ class MDTTrayApp:
 
         return True
 
+    def _rebuild_menu(self) -> None:
+        self.menu = self.build_menu()
+        self.icon.set_primary_menu(self.menu)
+
     def refresh_menu_labels(self) -> None:
         """Updates menu labels from daemon state."""
 
-        state = describe_status(status_snapshot())
+        state = describe_status(status_snapshot(demo=self.demo))
 
         if self.status_item:
             self.status_item.set_label(state["state"])
@@ -191,23 +303,22 @@ class MDTTrayApp:
                     theme=state["theme"] or "—", mode=state["mode"]
                 )
             )
-        if self.profile_item:
-            self.profile_item.set_label(
-                _("Profile: {profile}").format(profile=state["profile"])
-            )
-
+        if self.start_item:
+            self.start_item.set_visible(not state["running"])
         if self.pause_item:
+            self.pause_item.set_visible(state["running"])
             self.pause_item.set_sensitive(state["running"])
-
             if state["paused"]:
                 self.pause_item.set_label(_("Resume Monitoring"))
-
             else:
                 self.pause_item.set_label(_("Pause Monitoring"))
+
+        self.icon.set_tooltip_text(f"Mint Dynamic Theme — {state['state']}")
 
     def build_menu(self) -> Gtk.Menu:
 
         menu = Gtk.Menu()
+        menu.set_size_request(320, -1)
 
         # Status
         self.status_item = Gtk.MenuItem(label=_("State: Loading..."))
@@ -224,18 +335,12 @@ class MDTTrayApp:
         self.theme_item.set_sensitive(False)
         menu.append(self.theme_item)
 
-        self.profile_item = Gtk.MenuItem(label=_("Profile: —"))
-        self.profile_item.set_sensitive(False)
-        menu.append(self.profile_item)
-
         menu.append(Gtk.SeparatorMenuItem())
 
-        # Re-apply now
-        reapply_item = Gtk.MenuItem(label=_("Re-apply Now"))
-
-        reapply_item.connect("activate", self.on_reapply)
-
-        menu.append(reapply_item)
+        # Start the daemon when it is not running (updated by refresh).
+        self.start_item = Gtk.MenuItem(label=_("Start Daemon"))
+        self.start_item.connect("activate", self.on_start_daemon)
+        menu.append(self.start_item)
 
         # Pause/Resume
         self.pause_item = Gtk.MenuItem(label=_("Pause Monitoring"))
@@ -243,6 +348,13 @@ class MDTTrayApp:
         self.pause_item.connect("activate", self.on_toggle_pause)
 
         menu.append(self.pause_item)
+
+        # Re-apply now
+        reapply_item = Gtk.MenuItem(label=_("Re-apply Now"))
+
+        reapply_item.connect("activate", self.on_reapply)
+
+        menu.append(reapply_item)
 
         # Force color submenu
         color_menu_item = Gtk.MenuItem(label=_("Force Theme Color"))
@@ -260,86 +372,12 @@ class MDTTrayApp:
 
         menu.append(color_menu_item)
 
-        # Profile submenu
-        profile_menu_item = Gtk.MenuItem(label=_("Theme Profile"))
-
-        profile_sub = Gtk.Menu()
-
-        for profile_name in ThemeService.available_profiles():
-            item = Gtk.MenuItem(label=profile_name)
-            item.connect("activate", self.on_select_profile, profile_name)
-            profile_sub.append(item)
-
-        profile_menu_item.set_submenu(profile_sub)
-
-        menu.append(profile_menu_item)
-
-        # Mode submenu
-        mode_menu_item = Gtk.MenuItem(label=_("Light/Dark Mode"))
-
-        mode_sub = Gtk.Menu()
-
-        for mode, label in MODE_LABELS.items():
-            item = Gtk.MenuItem(label=_(label))
-            item.connect("activate", self.on_select_mode, mode)
-            mode_sub.append(item)
-
-        mode_menu_item.set_submenu(mode_sub)
-
-        menu.append(mode_menu_item)
-
         menu.append(Gtk.SeparatorMenuItem())
 
-        # Open configuration folder
-        open_config_item = Gtk.MenuItem(label=_("Open Configuration Folder"))
-
-        open_config_item.connect("activate", self.on_open_config)
-
-        menu.append(open_config_item)
-
-        # Clear history
-        clear_history_item = Gtk.MenuItem(label=_("Clear Wallpaper History"))
-
-        clear_history_item.connect("activate", self.on_clear_history)
-
-        menu.append(clear_history_item)
-
-        # Tray autostart
-        self.autostart_item = Gtk.CheckMenuItem(label="Tray Icon")
-
-        self.autostart_item.set_active(CONFIG_MANAGER.get_tray_autostart())
-
-        self.autostart_item.connect("toggled", self.on_toggle_autostart)
-
-        menu.append(self.autostart_item)
-
-        # Tray Notification
-
-        self.notification_item = Gtk.CheckMenuItem(label=_("Notifications"))
-
-        self.notification_item.set_active(CONFIG_MANAGER.get_notifications())
-
-        self.notification_item.connect("toggled", self.on_toggle_notifications)
-
-        menu.append(self.notification_item)
-
-        menu.append(Gtk.SeparatorMenuItem())
-
-        # Language submenu
-        language_menu_item = Gtk.MenuItem(label=_("Language"))
-
-        language_sub = Gtk.Menu()
-
-        active_lang = current_lang()
-        for lang in available_languages():
-            item = Gtk.CheckMenuItem(label=lang)
-            item.set_active(lang == active_lang)
-            item.connect("activate", self.on_select_language, lang)
-            language_sub.append(item)
-
-        language_menu_item.set_submenu(language_sub)
-
-        menu.append(language_menu_item)
+        # Settings window (profile, mode, notifications, language, ...)
+        settings_item = Gtk.MenuItem(label=_("Settings…"))
+        settings_item.connect("activate", self.on_open_settings)
+        menu.append(settings_item)
 
         # About
         about_item = Gtk.MenuItem(label=_("About"))
@@ -365,6 +403,29 @@ class MDTTrayApp:
 
         return menu
 
+    def on_start_daemon(self, menu_item: Gtk.MenuItem) -> None:
+        log.info("Starting daemon from tray")
+        commands = [["systemctl", "--user", "start", "mdt"], ["mdt", "start"]]
+        for command in commands:
+            try:
+                subprocess.Popen(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                break
+            except FileNotFoundError:
+                continue
+            except Exception as e:
+                log.error("Could not start daemon with %s: %s", command[0], e)
+                break
+        GLib.timeout_add_seconds(2, self._refresh_once)
+
+    def _refresh_once(self) -> bool:
+        self.refresh_menu_labels()
+        return False
+
     def on_toggle_pause(self, menu_item: Gtk.MenuItem) -> None:
 
         data = try_request("toggle")
@@ -373,12 +434,6 @@ class MDTTrayApp:
         else:
             paused = not CONFIG_MANAGER.get_paused()
             CONFIG_MANAGER.set_paused(paused)
-            if not paused:
-                log.info("Resuming theme monitor: forcing wallpaper color check.")
-                try:
-                    GLib.idle_add(Daemon()._process)
-                except Exception as e:
-                    log.error(f"Error executing immediate check on resume: {e}")
 
         log.info("Monitoring %s from tray", "paused" if paused else "resumed")
         self.refresh_menu_labels()
@@ -397,7 +452,7 @@ class MDTTrayApp:
                 log.error(f"Error applying forced color from Tray: {e}")
         self.refresh_menu_labels()
 
-    def on_reapply(self, menu_item: Gtk.MenuItem) -> None:
+    def on_reapply(self, menu_item: Optional[Gtk.MenuItem]) -> None:
         if try_request("reload") is None:
             try:
                 GLib.idle_add(Daemon()._process)
@@ -405,19 +460,19 @@ class MDTTrayApp:
                 log.error(f"Error re-applying theme: {e}")
         self.refresh_menu_labels()
 
-    def on_select_profile(self, menu_item: Gtk.MenuItem, profile: str) -> None:
-        CONFIG_MANAGER.set("theme_profile", profile)
-        try_request("reload")
-        log.info("Theme profile set to %s", profile)
-        self.refresh_menu_labels()
+    def on_open_settings(self, menu_item: Optional[Gtk.MenuItem]) -> None:
+        if self._settings_window is not None:
+            self._settings_window.present()
+            return
+        window = MDTSettingsWindow(self, demo=self.demo)
+        window.connect("destroy", self._on_settings_destroyed)
+        self._settings_window = window
+        window.present()
 
-    def on_select_mode(self, menu_item: Gtk.MenuItem, mode: str) -> None:
-        CONFIG_MANAGER.set("mode", mode)
-        try_request("reload")
-        log.info("Light/dark mode set to %s", mode)
-        self.refresh_menu_labels()
+    def _on_settings_destroyed(self, window) -> None:
+        self._settings_window = None
 
-    def on_open_config(self, menu_item: Gtk.MenuItem) -> None:
+    def on_open_config(self, menu_item: Optional[Gtk.MenuItem] = None) -> None:
         try:
             os.makedirs(str(CONFIG_PATHS["config_dir"]), exist_ok=True)
             subprocess.Popen(
@@ -428,19 +483,9 @@ class MDTTrayApp:
         except Exception as e:
             log.error(f"Error opening configuration folder: {e}")
 
-    def on_select_language(self, menu_item: Gtk.MenuItem, lang: str) -> None:
-        os.environ["MDT_LANG"] = lang
-        self._rebuild_menu()
-        self.refresh_menu_labels()
-
-    def _rebuild_menu(self) -> None:
-        self.menu = self.build_menu()
-        self.icon.set_primary_menu(self.menu)
-
-    def on_clear_history(self, menu_item: Gtk.MenuItem) -> None:
-
+    def on_clear_history(self, menu_item: Optional[Gtk.MenuItem] = None) -> None:
         dialog = Gtk.MessageDialog(
-            transient_for=None,
+            transient_for=self._settings_window,
             flags=0,
             message_type=Gtk.MessageType.WARNING,
             buttons=Gtk.ButtonsType.OK_CANCEL,
@@ -466,73 +511,11 @@ class MDTTrayApp:
 
         try:
             MANUAL_WALL.clear_history()
-
             log.info("History cleared from Tray Menu.")
-
         except Exception as e:
             log.error(f"Error clearing history: {e}")
 
-    def on_toggle_autostart(self, check_item: Gtk.CheckMenuItem) -> None:
-
-        state = check_item.get_active()
-
-        # Enabling tray
-        if state:
-            manage_autostart_desktop_file(True)
-
-            CONFIG_MANAGER.set_tray_autostart(True)
-
-            return
-
-        # Confirmation dialog before disabling tray
-        dialog = Gtk.MessageDialog(
-            transient_for=None,
-            flags=0,
-            message_type=Gtk.MessageType.WARNING,
-            buttons=Gtk.ButtonsType.OK_CANCEL,
-            text=_("Disable Tray Icon"),
-        )
-
-        dialog.format_secondary_text(
-            _(
-                "If you disable the tray icon, you will have to start it again "
-                "manually from the terminal using:\n\n"
-                "mdt tray-autostart true"
-            )
-        )
-
-        dialog.set_title("Mint Dynamic Theme")
-
-        response = dialog.run()
-
-        dialog.destroy()
-
-        # User cancelled
-        if response != Gtk.ResponseType.OK:
-            check_item.set_active(True)
-
-            return
-
-        # Disable autostart
-        manage_autostart_desktop_file(False)
-
-        # Update config
-        CONFIG_MANAGER.set_tray_autostart(False)
-
-        log.info("Tray icon disabled by user.")
-
-        # Close tray app
-        Gtk.main_quit()
-
-    def on_toggle_notifications(self, check_item: Gtk.CheckMenuItem) -> None:
-
-        state = check_item.get_active()
-
-        CONFIG_MANAGER.set_notifications(state)
-
-        self.refresh_menu_labels()
-
-    def on_about(self, menu_item: Gtk.MenuItem) -> None:
+    def on_about(self, menu_item: Optional[Gtk.MenuItem] = None) -> None:
 
         dialog = Gtk.AboutDialog()
 
@@ -552,7 +535,7 @@ class MDTTrayApp:
 
         dialog.set_website_label("Web")
 
-        dialog.set_logo_icon_name("preferences-desktop-wallpaper")
+        dialog.set_logo_icon_name("mint-dynamic-theme")
 
         dialog.set_modal(True)
 
@@ -560,8 +543,325 @@ class MDTTrayApp:
 
         dialog.connect("response", lambda d, r: d.destroy())
 
-    def on_exit(self, menu_item: Gtk.MenuItem) -> None:
+    def on_exit(self, menu_item: Optional[Gtk.MenuItem] = None) -> None:
 
         log.info("Exiting Tray App.")
 
         Gtk.main_quit()
+
+
+if GUI_AVAILABLE:
+
+    class MDTSettingsWindow(Gtk.Dialog):  # type: ignore[misc]
+        """Compact settings window, so the tray menu stays short."""
+
+        def __init__(self, app: MDTTrayApp, demo: bool = False):
+            super().__init__(title=_("Mint Dynamic Theme Settings"))
+            self.app = app
+            self.demo = demo
+            self.set_default_size(500, -1)
+            self.set_border_width(12)
+            self.add_button(_("Close"), Gtk.ResponseType.CLOSE)
+            self.add_button(_("Save"), Gtk.ResponseType.OK)
+            self.set_default_response(Gtk.ResponseType.OK)
+            self.connect("response", self._on_response)
+
+            grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+            self.get_content_area().add(grid)
+            row = 0
+
+            if demo:
+                demo_label = Gtk.Label()
+                demo_label.set_markup(f"<b>{_('Demo mode')}</b>")
+                demo_label.set_xalign(0)
+                grid.attach(demo_label, 0, row, 2, 1)
+                row += 1
+
+            # Theme profile
+            self.profile_combo = Gtk.ComboBoxText()
+            self._profiles = ThemeService.available_profiles()
+            for profile in self._profiles:
+                self.profile_combo.append_text(profile)
+            current_profile = CONFIG_MANAGER.get_theme_profile()
+            self.profile_combo.set_active(
+                self._profiles.index(current_profile)
+                if current_profile in self._profiles
+                else 0
+            )
+            self._add_row(grid, row, _("Theme profile"), self.profile_combo)
+            row += 1
+
+            # Light/dark mode
+            self.mode_combo = Gtk.ComboBoxText()
+            self._modes = list(MODE_LABELS)
+            for mode in self._modes:
+                self.mode_combo.append_text(mode_label(mode))
+            current_mode = CONFIG_MANAGER.get_mode()
+            self.mode_combo.set_active(
+                self._modes.index(current_mode) if current_mode in self._modes else 0
+            )
+            self._add_row(grid, row, _("Light/dark mode"), self.mode_combo)
+            row += 1
+
+            # Color extraction strategy
+            self.color_mode_combo = Gtk.ComboBoxText()
+            self._color_modes = list(COLOR_MODE_LABELS)
+            for color_mode in self._color_modes:
+                self.color_mode_combo.append_text(color_mode_label(color_mode))
+            current_color_mode = CONFIG_MANAGER.get_color_mode()
+            self.color_mode_combo.set_active(
+                self._color_modes.index(current_color_mode)
+                if current_color_mode in self._color_modes
+                else 0
+            )
+            self._add_row(grid, row, _("Color extraction"), self.color_mode_combo)
+            row += 1
+
+            # Language
+            self.language_combo = Gtk.ComboBoxText()
+            self._languages = available_languages() or [current_lang()]
+            for language in self._languages:
+                self.language_combo.append_text(language)
+            self.language_combo.set_active(
+                self._languages.index(current_lang())
+                if current_lang() in self._languages
+                else 0
+            )
+            self._add_row(grid, row, _("Language"), self.language_combo)
+            row += 1
+
+            # Schedule
+            schedule = CONFIG_MANAGER.get_schedule()
+            self.light_entry = Gtk.Entry()
+            self.light_entry.set_text(str(schedule.get("light_start", "07:00")))
+            self.light_entry.set_max_length(5)
+            self.light_entry.set_width_chars(6)
+            self._add_row(grid, row, _("Light starts at (HH:MM)"), self.light_entry)
+            row += 1
+
+            self.dark_entry = Gtk.Entry()
+            self.dark_entry.set_text(str(schedule.get("dark_start", "19:00")))
+            self.dark_entry.set_max_length(5)
+            self.dark_entry.set_width_chars(6)
+            self._add_row(grid, row, _("Dark starts at (HH:MM)"), self.dark_entry)
+            row += 1
+
+            # Exclusions
+            self.exclusions_entry = Gtk.Entry()
+            self.exclusions_entry.set_text(
+                ", ".join(str(p) for p in CONFIG_MANAGER.get_exclusions())
+            )
+            self.exclusions_entry.set_placeholder_text(
+                _("e.g. */private/*, login.jpg")
+            )
+            self._add_row(
+                grid, row, _("Excluded wallpapers (comma separated)"),
+                self.exclusions_entry,
+            )
+            row += 1
+
+            # Checkboxes
+            self.notifications_check = Gtk.CheckButton(label=_("Notifications"))
+            self.notifications_check.set_active(CONFIG_MANAGER.get_notifications())
+            grid.attach(self.notifications_check, 0, row, 2, 1)
+            row += 1
+
+            self.learn_check = Gtk.CheckButton(
+                label=_("Learn manual theme changes")
+            )
+            self.learn_check.set_active(CONFIG_MANAGER.get_learn_overrides())
+            grid.attach(self.learn_check, 0, row, 2, 1)
+            row += 1
+
+            self.autostart_check = Gtk.CheckButton(label=_("Start tray at login"))
+            self.autostart_check.set_active(tray_autostart_enabled())
+            grid.attach(self.autostart_check, 0, row, 2, 1)
+            row += 1
+
+            # Actions
+            actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            reapply = Gtk.Button(label=_("Re-apply Now"))
+            reapply.connect("clicked", self.app.on_reapply)
+            actions.pack_start(reapply, False, False, 0)
+
+            clear = Gtk.Button(label=_("Clear Wallpaper History"))
+            clear.connect("clicked", self.app.on_clear_history)
+            actions.pack_start(clear, False, False, 0)
+
+            open_folder = Gtk.Button(label=_("Open Configuration Folder"))
+            open_folder.connect("clicked", self.app.on_open_config)
+            actions.pack_start(open_folder, False, False, 0)
+            grid.attach(actions, 0, row, 2, 1)
+
+            self.show_all()
+
+        @staticmethod
+        def _add_row(grid, row: int, label: str, widget) -> None:
+            text = Gtk.Label(label=label, xalign=0)
+            widget.set_hexpand(True)
+            grid.attach(text, 0, row, 1, 1)
+            grid.attach(widget, 1, row, 1, 1)
+
+        @staticmethod
+        def _combo_value(combo, values, default):
+            index = combo.get_active()
+            if 0 <= index < len(values):
+                return values[index]
+            return default
+
+        def _on_response(self, dialog, response) -> None:
+            if response == Gtk.ResponseType.OK and not self._save():
+                return
+            self.destroy()
+
+        def _save(self) -> bool:
+            if self.demo:
+                self._message(
+                    _("Demo mode"),
+                    _("Demo mode: settings are not saved."),
+                    Gtk.MessageType.INFO,
+                )
+                return True
+
+            light = self.light_entry.get_text().strip()
+            dark = self.dark_entry.get_text().strip()
+            try:
+                parse_hhmm(light)
+                parse_hhmm(dark)
+            except ValueError as e:
+                self._message(
+                    _("Invalid configuration"),
+                    str(e),
+                    Gtk.MessageType.ERROR,
+                )
+                return False
+
+            profile = self._combo_value(
+                self.profile_combo,
+                self._profiles,
+                CONFIG_MANAGER.get_theme_profile(),
+            )
+            mode = self._combo_value(
+                self.mode_combo, self._modes, CONFIG_MANAGER.get_mode()
+            )
+            color_mode = self._combo_value(
+                self.color_mode_combo,
+                self._color_modes,
+                CONFIG_MANAGER.get_color_mode(),
+            )
+            language = self._combo_value(
+                self.language_combo, self._languages, current_lang()
+            )
+            exclusions = [
+                pattern.strip()
+                for pattern in re.split(r"[,\n]", self.exclusions_entry.get_text())
+                if pattern.strip()
+            ]
+            autostart = self.autostart_check.get_active()
+            autostart_changed = autostart != tray_autostart_enabled()
+
+            values = {
+                "theme_profile": profile,
+                "mode": mode,
+                "color_mode": color_mode,
+                "language": language,
+                "schedule": {"light_start": light, "dark_start": dark},
+                "exclusions": exclusions,
+                "notifications": self.notifications_check.get_active(),
+                "learn_overrides": self.learn_check.get_active(),
+                "tray_autostart": autostart,
+            }
+            for key, value in values.items():
+                CONFIG_MANAGER.set(key, value)
+
+            if autostart_changed:
+                manage_autostart_desktop_file(autostart)
+
+            os.environ["MDT_LANG"] = language
+            self.app._rebuild_menu()
+            try_request("reload")
+            self.app.refresh_menu_labels()
+            log.info("Settings saved from tray")
+            return True
+
+        def _message(self, title: str, text: str, message_type) -> None:
+            dialog = Gtk.MessageDialog(
+                transient_for=self,
+                flags=0,
+                message_type=message_type,
+                buttons=Gtk.ButtonsType.OK,
+                text=title,
+            )
+            dialog.format_secondary_text(text)
+            dialog.run()
+            dialog.destroy()
+
+else:
+
+    class MDTSettingsWindow:  # type: ignore[no-redef]
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("GUI Gtk/XApp libraries are not available.")
+
+
+def run_tray_self_check() -> int:
+    """Smoke test for the tray, useful before publishing a release."""
+    checks: list = []
+
+    def check(name, function):
+        try:
+            function()
+            checks.append((name, "ok", ""))
+        except Exception as e:  # pragma: no cover - reported to the user
+            checks.append((name, "fail", str(e)))
+
+    def _status_detection():
+        state = describe_status(
+            {"running": True, "paused": False, "mode": "dark", "theme": "Blue"}
+        )
+        assert state["running"] is True
+        assert state["state"] == _("State: Active")
+
+    def _status_fallback():
+        state = describe_status({"status": "stopped", "paused": False})
+        assert state["running"] is False
+        assert state["state"] == _("State: Not Running")
+
+    def _ellipsis():
+        short = "wall.jpg"
+        assert ellipsize(short, 20) == short
+        long_name = "x" * 100
+        result = ellipsize(long_name, WALLPAPER_MAX_CHARS)
+        assert len(result) == WALLPAPER_MAX_CHARS
+        assert result.endswith("x")
+
+    def _autostart_helpers():
+        assert is_autostart_file_enabled("/definitely/missing/autostart.desktop") is False
+
+    check("daemon status detection", _status_detection)
+    check("stopped daemon detection", _status_fallback)
+    check("label ellipsis", _ellipsis)
+    check("autostart helpers", _autostart_helpers)
+
+    if not GUI_AVAILABLE:
+        checks.append(("gtk", "warn", "Gtk/XApp not available"))
+    elif not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        checks.append(("gtk", "warn", "no display; skipping GUI smoke test"))
+    else:
+
+        def _gui_smoke():
+            app = MDTTrayApp(demo=True)
+            app.refresh_menu_labels()
+            window = MDTSettingsWindow(app, demo=True)
+            window.show_all()
+            window.destroy()
+            app.icon.set_primary_menu(None)
+
+        check("gtk tray + settings window", _gui_smoke)
+
+    failures = 0
+    for name, status, detail in checks:
+        if status == "fail":
+            failures += 1
+        suffix = f": {detail}" if detail else ""
+        print(f"[{status:4}] {name}{suffix}")
+    return 1 if failures else 0

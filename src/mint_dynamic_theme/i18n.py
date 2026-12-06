@@ -62,11 +62,25 @@ def _normalize(lang: str) -> str:
     return lang.replace("-", "_")
 
 
+def _saved_language() -> str:
+    """Language persisted in config.json (best effort, no import cycle)."""
+    try:
+        from .config import CONFIG_MANAGER
+
+        return str(CONFIG_MANAGER.get("language", "") or "").strip()
+    except Exception:
+        return ""
+
+
 def _candidate_langs() -> list:
     """Return the ordered list of candidate locale codes."""
     explicit = os.getenv("MDT_LANG", "").strip()
     if explicit:
         return [_normalize(explicit)]
+
+    saved = _saved_language()
+    if saved:
+        return [_normalize(saved)]
 
     candidates = []
     for var in ("LC_ALL", "LC_MESSAGES", "LANG"):

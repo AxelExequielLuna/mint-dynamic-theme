@@ -148,7 +148,12 @@ Control the daemon using the `mdt` command:
 - **Notifications**: `mdt notify on|off`
 - **Clear History**: `mdt clear-history`
 - **About**: `mdt about`
-- **Tray Icon**: `mdt tray` (native XApp tray icon)
+- **Tray Icon**: `mdt tray` (native XApp tray icon; long-press/click opens the menu)
+  - `mdt tray --test` starts it with demo data without saving settings.
+  - `mdt tray --self-check` validates the tray headlessly before publishing.
+  - The tray menu keeps the essentials; profile, mode, color extraction,
+    language, notifications, autostart, schedule, exclusions and history live
+    in **Settings…**.
 - **Tray Autostart**: `mdt tray-autostart on|off`
 - **Shell Completion**: `mdt completion bash|zsh`
 
@@ -174,6 +179,7 @@ mdt config set exclusions '["*/wallpapers/private/*", "login.jpg"]'
 mdt config set schedule '{"light_start": "07:00", "dark_start": "19:00"}'
 mdt config set apply '{"gtk": true, "icon": true, "desktop": true}'
 mdt config set learn_overrides on
+mdt config set language es
 ```
 
 Key reference:
@@ -181,11 +187,12 @@ Key reference:
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `notifications` | `true`/`false` | `true` | Desktop notifications. |
-| `tray_autostart` | `true`/`false` | `false` | Start the tray with the session. |
+| `tray_autostart` | `true`/`false` | `false` (`.deb`: `true`) | Start the tray with the session. |
 | `paused` | `true`/`false` | `false` | Stop monitoring wallpaper changes. |
 | `color_mode` | `dominant`/`vibrant` | `dominant` | Color extraction strategy. |
 | `theme_profile` | profile name | `mint-y` | Profile from `themes.json`. |
 | `mode` | `dark`/`light`/`auto`/`schedule` | `dark` | Theme variant. |
+| `language` | locale code (`en`, `es`, …) | system locale | Persisted UI language. |
 | `schedule` | `{light_start,dark_start}` | `07:00`/`19:00` | Used by `mode=schedule`. |
 | `apply` | `{gtk,icon,desktop}` | all `true` | Theme parts to apply. |
 | `exclusions` | list of glob patterns | `[]` | Wallpapers to ignore. |

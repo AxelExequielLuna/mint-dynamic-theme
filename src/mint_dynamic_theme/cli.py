@@ -8,7 +8,9 @@ import sys
 from . import __version__
 from .color import ColorService
 from .config import CONFIG_MANAGER, CONFIG_PATHS, DEFAULT_CONFIG, MANUAL_WALL
+from .i18n import available_languages
 from .ipc import is_available, try_request
+from .schedule import parse_hhmm, resolve_mode
 from .theme import THEME_MAPPING, ThemeService
 from .utils import get_daemon_status, pid_file_manager, setup_logging
 
@@ -28,6 +30,7 @@ CONFIG_SCHEMA = {
     "color_mode": ("choice", {"dominant", "vibrant"}),
     "theme_profile": "str",
     "mode": ("choice", {"dark", "light", "auto", "schedule"}),
+    "language": "str",
     "schedule": "json",
     "exclusions": "json",
     "apply": "json",
@@ -182,9 +185,16 @@ def _selected_kinds(args) -> list:
     return kinds
 
 
+def _known_colors() -> set:
+    """Colors defined by the builtin mapping and the active profile."""
+    colors = {c.lower() for c in THEME_MAPPING}
+    colors.update(c.lower() for c in ThemeService.available_colors())
+    return colors
+
+
 def cmd_set(args):
     color = args.color.capitalize()
-    if color not in THEME_MAPPING:
+    if color.lower() not in _known_colors():
         print(f"Invalid color: {color}")
         return
 
@@ -249,13 +259,22 @@ def cmd_about():
     _print_json(APP_INFO)
 
 
-def cmd_tray():
+def cmd_tray(args=None):
     try:
-        from .tray import MDTTrayApp
+        from .tray import MDTTrayApp, run_tray_self_check
 
-        print("Starting native Tray Icon...")
-        app = MDTTrayApp()
+        if getattr(args, "self_check", False):
+            raise SystemExit(run_tray_self_check())
+
+        demo = bool(getattr(args, "test", False))
+        if demo:
+            print("Starting tray in test/demo mode (no settings are written).")
+        else:
+            print("Starting native Tray Icon...")
+        app = MDTTrayApp(demo=demo)
         app.run()
+    except SystemExit:
+        raise
     except Exception as e:
         print(f"Error starting tray app: {e}")
 
@@ -379,16 +398,21 @@ def cmd_doctor(args):
 
 def cmd_preview(args):
     color = args.color.capitalize() if args.color else None
-    if color and color not in THEME_MAPPING:
+    if color and color.lower() not in _known_colors():
         print(f"Invalid color: {color}")
         return
 
     from .daemon import Daemon
 
+    color_mode = CONFIG_MANAGER.get_color_mode()
+    profile = CONFIG_MANAGER.get_theme_profile()
+    mode = resolve_mode(
+        CONFIG_MANAGER.get_mode(), CONFIG_MANAGER.get_schedule()
+    )
     wallpaper = Daemon().desktop_env.get_wallpaper()
     rgb = None
     if wallpaper:
-        rgb = ColorService.get_dominant_color(wallpaper)
+        rgb = ColorService.get_rgb_for_image(wallpaper, color_mode=color_mode)
 
     if not color:
         if not rgb:
@@ -396,11 +420,14 @@ def cmd_preview(args):
             return
         color = ColorService.get_theme_name_for_color(*rgb)
 
-    themes = ThemeService.get_themes_for_color(color)
+    themes = ThemeService.get_themes_for_color(color, profile=profile, mode=mode)
     result = {
         "wallpaper": wallpaper,
         "rgb": list(rgb) if rgb else None,
         "color": color,
+        "color_mode": color_mode,
+        "profile": profile,
+        "mode": mode,
         "themes": themes,
     }
 
@@ -410,8 +437,10 @@ def cmd_preview(args):
 
     print(f"Wallpaper: {wallpaper or '(none)'}")
     if rgb:
-        print(f"Dominant RGB: {tuple(rgb)}")
+        label = "Vibrant RGB" if color_mode == "vibrant" else "Dominant RGB"
+        print(f"{label}: {tuple(rgb)}")
     print(f"Theme color: {color}")
+    print(f"Mode: {mode} ({color_mode}), profile: {profile}")
     for kind, name in themes.items():
         exists = "installed" if ThemeService.theme_exists(kind, name) else "missing"
         print(f"  {kind}: {name} ({exists})")
@@ -427,14 +456,55 @@ def _parse_config_value(key: str, raw: str):
             return False
         raise ValueError("expected a boolean (true/false/on/off)")
     if rule == "str":
-        return raw
+        value = raw.strip()
+        if key == "theme_profile":
+            profiles = ThemeService.available_profiles()
+            if value not in profiles:
+                raise ValueError(
+                    f"unknown profile; available: {', '.join(profiles)}"
+                )
+        elif key == "language":
+            if value:
+                languages = available_languages()
+                if value not in languages:
+                    raise ValueError(
+                        f"unknown language; available: {', '.join(languages)}"
+                    )
+        return value
     if isinstance(rule, tuple) and rule[0] == "choice":
         value = raw.lower()
         if value not in rule[1]:
             raise ValueError(f"expected one of: {', '.join(sorted(rule[1]))}")
         return value
     if rule == "json":
-        return json.loads(raw)
+        value = json.loads(raw)
+        if key == "exclusions":
+            if not isinstance(value, list) or not all(
+                isinstance(item, str) for item in value
+            ):
+                raise ValueError("expected a JSON list of strings")
+        elif key == "schedule":
+            if not isinstance(value, dict):
+                raise ValueError("expected a JSON object")
+            unknown = set(value) - {"light_start", "dark_start"}
+            if unknown:
+                raise ValueError(
+                    "unknown schedule keys: " + ", ".join(sorted(unknown))
+                )
+            for name in ("light_start", "dark_start"):
+                if name in value:
+                    if not isinstance(value[name], str):
+                        raise ValueError(f"{name} must be a string (HH:MM)")
+                    parse_hhmm(value[name])
+        elif key == "apply":
+            if not isinstance(value, dict):
+                raise ValueError("expected a JSON object")
+            unknown = set(value) - {"gtk", "icon", "desktop"}
+            if unknown:
+                raise ValueError("unknown apply keys: " + ", ".join(sorted(unknown)))
+            if not all(isinstance(item, bool) for item in value.values()):
+                raise ValueError("apply values must be true/false")
+        return value
     raise ValueError("unsupported configuration key")
 
 
@@ -550,7 +620,17 @@ def main():
     )
 
     subparsers.add_parser("clear-history", help="Clear manual wallpaper history")
-    subparsers.add_parser("tray", help="Start the native tray icon")
+    tray_parser = subparsers.add_parser("tray", help="Start the native tray icon")
+    tray_parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Run in demo mode with fake status data (no settings are written)",
+    )
+    tray_parser.add_argument(
+        "--self-check",
+        action="store_true",
+        help="Run tray checks without opening a window, for pre-release testing",
+    )
 
     tray_autostart_parser = subparsers.add_parser(
         "tray-autostart", help="Enable/Disable tray autostart with the desktop"
@@ -604,7 +684,7 @@ def main():
     elif args.command == "clear-history":
         cmd_clear_history()
     elif args.command == "tray":
-        cmd_tray()
+        cmd_tray(args)
     elif args.command == "tray-autostart":
         cmd_tray_autostart(args)
     elif args.command == "pause":
