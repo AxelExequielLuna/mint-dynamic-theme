@@ -1,4 +1,4 @@
-.TH MDT 1 "December 2026" "Mint Dynamic Theme 4.1.0" "User Commands"
+.TH MDT 1 "December 2026" "Mint Dynamic Theme 4.1.1" "User Commands"
 .SH NAME
 mdt \- change the Linux Mint theme from the current wallpaper color
 .SH SYNOPSIS
@@ -63,8 +63,9 @@ Validate and store a configuration value. Supported keys include
 .B completion \fIbash|zsh\fR
 Print a shell completion script.
 .TP
-.B tray
-Start the native XApp tray icon.
+.B tray [--test] [--self-check]
+Start the native XApp tray icon. \fB--test\fR uses demo data without saving
+settings, and \fB--self-check\fR runs the tray checks headlessly.
 .TP
 .B tray-autostart \fIon|off\fR
 Enable or disable the tray autostart entry.

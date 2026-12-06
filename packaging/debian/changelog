@@ -1,3 +1,17 @@
+mint-dynamic-theme (4.1.1-1) unstable; urgency=medium
+
+  * New version 4.1.1.
+  * Fix tray daemon status detection when the daemon reports over IPC.
+  * Add a tray settings window and keep the dropdown menu compact.
+  * Fix disabling tray autostart when a system-wide entry is installed.
+  * Ellipsize long wallpaper names so the tray popup keeps a fixed width.
+  * Fix violet and dark-orange color mapping.
+  * Respect color_mode in preview and accept custom profile colors.
+  * Add tray --test and --self-check modes for pre-release testing.
+  * Persist the tray language selection and refresh the theme cache on reload.
+
+ -- Axel Luna <me@axel-luna.com.ar>  Sun, 06 Dec 2026 12:00:00 -0300
+
 mint-dynamic-theme (4.1.0-1) unstable; urgency=medium
 
   * New version 4.1.0.
