@@ -28,6 +28,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "color_mode": "dominant",
     "theme_profile": "mint-y",
     "mode": "dark",
+    "language": "",
     "schedule": {"light_start": "07:00", "dark_start": "19:00"},
     "apply": {"gtk": True, "icon": True, "desktop": True},
     "exclusions": [],
