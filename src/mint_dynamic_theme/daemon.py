@@ -211,6 +211,7 @@ class Daemon:
 
     def status_snapshot(self) -> Dict[str, Any]:
         return {
+            "status": "running" if self.running else "stopped",
             "version": __version__,
             "pid": os.getpid(),
             "running": self.running,
@@ -269,6 +270,7 @@ class Daemon:
             CONFIG_MANAGER.reload()
             MANUAL_WALL.reload()
             ColorService.clear_cache()
+            ThemeService.clear_cache()
             self.last_wallpaper = None
             self.last_theme = None
             self.last_mode = None

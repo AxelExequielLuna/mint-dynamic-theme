@@ -105,7 +105,7 @@ def is_mdt_process(pid: int) -> bool:
     if not args:
         return False
     base0 = os.path.basename(args[0])
-    if base0 not in ("mdt", "python", "python3"):
+    if not (base0 == "mdt" or base0.startswith("python")):
         return False
     rest = args[1:]
     mdt_marker = base0 == "mdt" or any(

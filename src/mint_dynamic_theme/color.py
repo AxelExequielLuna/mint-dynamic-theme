@@ -183,16 +183,23 @@ class ColorService:
         return best
 
     @staticmethod
+    def get_rgb_for_image(
+        path: str, color_mode: Optional[str] = None, resize_max: Optional[int] = None
+    ) -> Optional[Tuple[int, int, int]]:
+        """Returns the RGB color for an image using the configured strategy."""
+        mode = (color_mode or "dominant").lower()
+        if mode == "vibrant":
+            return ColorService.get_vibrant_color(path, resize_max=resize_max)
+        return ColorService.get_dominant_color(path, resize_max=resize_max)
+
+    @staticmethod
     def get_color_name_for_image(
         path: str, color_mode: Optional[str] = None, resize_max: Optional[int] = None
     ) -> Optional[str]:
         """Extracts the RGB color for an image and maps it to a theme color."""
-        mode = (color_mode or "dominant").lower()
-        if mode == "vibrant":
-            rgb = ColorService.get_vibrant_color(path, resize_max=resize_max)
-        else:
-            rgb = ColorService.get_dominant_color(path, resize_max=resize_max)
-
+        rgb = ColorService.get_rgb_for_image(
+            path, color_mode=color_mode, resize_max=resize_max
+        )
         if not rgb:
             return None
         return ColorService.get_theme_name_for_color(*rgb)
@@ -231,7 +238,7 @@ class ColorService:
         color_ranges = [
             (350, 360, "Pink"),
             (330, 350, "Pink"),
-            (300, 330, "Purple"),
+            (280, 330, "Purple"),
             (260, 280, "Navy"),
             (240, 260, "Blue"),
             (220, 240, "Blue"),
@@ -254,7 +261,7 @@ class ColorService:
                 if name == "Yellow" and lightness > YELLOW_TO_SAND_LIGHTNESS:
                     return "Sand"
                 if name == "Orange" and lightness < ORANGE_TO_BROWN_LIGHTNESS:
-                    return "Sand"
+                    return "Brown"
                 if name == "Blue" and lightness < BLUE_TO_NAVY_LIGHTNESS:
                     return "Navy"
                 return name

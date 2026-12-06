@@ -34,6 +34,13 @@ class TestDaemonDetectDesktop(unittest.TestCase):
 
         self.assertIsInstance(Daemon().desktop_env, CinnamonDesktop)
 
+    def test_status_snapshot_reports_running(self):
+        snapshot = Daemon().status_snapshot()
+        self.assertEqual(snapshot["status"], "running")
+        self.assertTrue(snapshot["running"])
+        self.assertIn("mode", snapshot)
+        self.assertIn("profile", snapshot)
+
 
 class TestDaemonProcess(unittest.TestCase):
     def setUp(self):
