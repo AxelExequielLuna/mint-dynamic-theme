@@ -464,6 +464,8 @@ def _parse_config_value(key: str, raw: str):
                     f"unknown profile; available: {', '.join(profiles)}"
                 )
         elif key == "language":
+            if value.lower() in ("system", "auto", "default"):
+                return ""
             if value:
                 languages = available_languages()
                 if value not in languages:

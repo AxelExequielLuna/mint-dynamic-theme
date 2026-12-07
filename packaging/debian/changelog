@@ -1,3 +1,18 @@
+mint-dynamic-theme (4.1.2-1) unstable; urgency=medium
+
+  * New version 4.1.2.
+  * Fix a tray crash (SIGSEGV) when saving or closing the settings window by
+    keeping a single XApp menu for the whole tray lifetime.
+  * Stop invoking systemctl from the tray; the Start Daemon action now runs
+    `mdt start` directly.
+  * Add built-in mint-x and mint-l theme profiles.
+  * Default the UI language to the system locale instead of English, and add a
+    "System default" option to the settings window.
+  * Replace the dark application/tray icon with an adaptive symbolic icon that
+    follows light and dark panels.
+
+ -- Axel Luna <me@axel-luna.com.ar>  Sun, 06 Dec 2026 18:00:00 -0300
+
 mint-dynamic-theme (4.1.1-1) unstable; urgency=medium
 
   * New version 4.1.1.

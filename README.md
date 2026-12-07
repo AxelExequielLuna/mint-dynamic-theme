@@ -12,8 +12,8 @@ A daemon that automatically changes your GTK, Icon, and Desktop theme based on y
 - **Manual Override**: Remember your preferred theme for specific wallpapers.
 - **Learns Your Taste**: If you change the GTK/icon theme by hand, MDT can
   remember that wallpaper → color association (`learn_overrides`).
-- **Profiles**: Built-in `mint-y` profile plus user profiles via `themes.json`
-  (custom GTK/icon/desktop names per color).
+- **Profiles**: Built-in `mint-y`, `mint-x` and `mint-l` profiles plus user
+  profiles via `themes.json` (custom GTK/icon/desktop names per color).
 - **Light/Dark Modes**: `dark`, `light`, `auto` (follows the desktop preference)
   and `schedule` (configurable day/night hours).
 - **Exclusions**: Skip color changes for wallpapers matching glob patterns.
@@ -180,6 +180,7 @@ mdt config set schedule '{"light_start": "07:00", "dark_start": "19:00"}'
 mdt config set apply '{"gtk": true, "icon": true, "desktop": true}'
 mdt config set learn_overrides on
 mdt config set language es
+mdt config set language system   # follow the system locale again
 ```
 
 Key reference:
@@ -192,20 +193,23 @@ Key reference:
 | `color_mode` | `dominant`/`vibrant` | `dominant` | Color extraction strategy. |
 | `theme_profile` | profile name | `mint-y` | Profile from `themes.json`. |
 | `mode` | `dark`/`light`/`auto`/`schedule` | `dark` | Theme variant. |
-| `language` | locale code (`en`, `es`, …) | system locale | Persisted UI language. |
+| `language` | locale code (`en`, `es`, …) or `system` | system locale | UI language; `system` (empty) follows the locale. |
 | `schedule` | `{light_start,dark_start}` | `07:00`/`19:00` | Used by `mode=schedule`. |
 | `apply` | `{gtk,icon,desktop}` | all `true` | Theme parts to apply. |
 | `exclusions` | list of glob patterns | `[]` | Wallpapers to ignore. |
 | `learn_overrides` | `true`/`false` | `true` | Learn manual theme changes. |
 
-Configuration is versioned (`schema_version: 2`). Existing 4.0.x files are
-migrated in place without losing `notifications`, `tray_autostart` or `paused`.
+Configuration is versioned (`schema_version: 3`). Existing 4.0.x/4.1.x files
+are migrated in place without losing `notifications`, `tray_autostart` or
+`paused`. If a 4.1.x file has `language: "en"` on a non-English system it is
+treated as the old automatic default and cleared, so the UI follows the system
+locale again.
 
 ### Theme profiles (`themes.json`)
 
 Create `~/.config/mint-dynamic-theme/themes.json` to override theme names or
-add profiles. The built-in `mint-y` profile keeps the historical mapping, so a
-missing or invalid file never breaks the daemon. See
+add profiles. The built-in `mint-y`, `mint-x` and `mint-l` profiles keep the
+historical mappings, so a missing or invalid file never breaks the daemon. See
 [`docs/guides/configuration.md`](docs/guides/configuration.md) for complete
 examples, including light variants and user profiles.
 
@@ -255,8 +259,12 @@ are English; translations live as JSON catalogs under
 The active language is resolved from (in order of precedence):
 
 1. The `MDT_LANG` environment variable (e.g. `MDT_LANG=es`).
-2. The `LC_ALL` / `LC_MESSAGES` / `LANG` locale variables.
-3. English as the fallback.
+2. The language saved in `config.json` (an explicit user choice).
+3. The `LC_ALL` / `LC_MESSAGES` / `LANG` / `LANGUAGE` system locale.
+4. English as the fallback.
+
+New installations leave `language` empty, so the UI follows the system locale
+from the first run instead of defaulting to English.
 
 To add a new language, copy `src/mint_dynamic_theme/locales/es/messages.json` to
 `locales/<lang>/messages.json` and translate each value. Please also include a

@@ -43,6 +43,19 @@ class TestDescribeStatus(unittest.TestCase):
         self.assertIn("…", state["wallpaper"])
 
 
+class TestTrayAssets(unittest.TestCase):
+    def test_symbolic_icon_is_packaged(self):
+        import xml.etree.ElementTree as ET
+
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        path = os.path.join(
+            root, "packaging", "files", "mint-dynamic-theme-symbolic.svg"
+        )
+        self.assertTrue(os.path.isfile(path))
+        tree = ET.parse(path)
+        self.assertEqual(tree.getroot().tag.split("}")[-1], "svg")
+
+
 class TestEllipsize(unittest.TestCase):
     def test_short_text_is_unchanged(self):
         self.assertEqual(tray.ellipsize("wall.jpg", 20), "wall.jpg")
@@ -95,6 +108,21 @@ class TestAutostart(unittest.TestCase):
         with patch.object(tray.CONFIG_MANAGER, "get_tray_autostart", return_value=True):
             self.assertTrue(tray.tray_autostart_enabled())
 
+    def test_autostart_does_not_call_systemctl(self):
+        tray.manage_autostart_desktop_file(True)
+        with open(tray._user_autostart_path(), encoding="utf-8") as handle:
+            content = handle.read()
+        self.assertNotIn("systemctl", content)
+        self.assertIn("Exec=mdt tray", content)
+
+    def test_tray_uses_symbolic_icon(self):
+        self.assertEqual(tray.TRAY_ICON_NAME, "mint-dynamic-theme-symbolic")
+        name = tray.tray_icon_name()
+        self.assertIn(
+            name,
+            (tray.TRAY_ICON_NAME, tray.TRAY_ICON_FALLBACK),
+        )
+
 
 class TestDemoAndStatus(unittest.TestCase):
     def test_demo_snapshot_looks_running(self):
@@ -128,6 +156,45 @@ class TestTrayGuiSmoke(unittest.TestCase):
             window.show_all()
             window.destroy()
             app.icon.set_primary_menu(None)
+        finally:
+            app.icon.set_primary_menu(None)
+
+    def test_save_keeps_menu_alive(self):
+        """Saving settings must not replace/destroy the tray menu.
+
+        The menu is owned by XApp for the whole tray lifetime. Rebuilding it
+        from the settings dialog used to free a menu that was still receiving
+        events, which crashed the tray with SIGSEGV after Save/Close.
+        """
+        app = tray.MDTTrayApp(demo=True)
+        original_menu = app.menu
+        window = tray.MDTSettingsWindow(app, demo=False)
+        try:
+            with patch.dict(os.environ, {}, clear=False), patch.object(
+                tray.CONFIG_MANAGER, "set"
+            ) as set_value, patch.object(
+                tray, "tray_autostart_enabled", return_value=True
+            ), patch.object(
+                tray, "try_request", return_value={"ok": True}
+            ):
+                self.assertTrue(window._save())
+            set_value.assert_called()
+            self.assertIs(app.menu, original_menu)
+            self.assertTrue(original_menu.get_children())
+        finally:
+            window.destroy()
+            app.icon.set_primary_menu(None)
+
+    def test_closing_settings_keeps_menu_alive(self):
+        app = tray.MDTTrayApp(demo=True)
+        original_menu = app.menu
+        window = tray.MDTSettingsWindow(app, demo=True)
+        window.connect("destroy", app._on_settings_destroyed)
+        app._settings_window = window
+        try:
+            window.response(tray.Gtk.ResponseType.CLOSE)
+            self.assertIsNone(app._settings_window)
+            self.assertIs(app.menu, original_menu)
         finally:
             app.icon.set_primary_menu(None)
 

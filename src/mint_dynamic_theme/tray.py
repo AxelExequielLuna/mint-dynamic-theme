@@ -4,11 +4,18 @@ import logging
 import os
 import re
 import subprocess
+import sys
 from typing import Optional
 
 from .config import CONFIG_MANAGER, CONFIG_PATHS, MANUAL_WALL
 from .daemon import Daemon
-from .i18n import _, available_languages, current_lang, preload_catalogs
+from .i18n import (
+    _,
+    available_languages,
+    catalog_language,
+    preload_catalogs,
+    system_language,
+)
 from .ipc import try_request
 from .metadata import APP_INFO
 from .schedule import parse_hhmm
@@ -35,7 +42,10 @@ except ImportError as e:
 
 AUTOSTART_BASENAME = "mdt-tray.desktop"
 SYSTEM_AUTOSTART = f"/etc/xdg/autostart/{AUTOSTART_BASENAME}"
-AUTOSTART_EXEC = "sh -c 'systemctl --user start mdt 2>/dev/null; exec mdt tray'"
+AUTOSTART_EXEC = "mdt tray"
+TRAY_ICON_NAME = "mint-dynamic-theme-symbolic"
+TRAY_ICON_FALLBACK = "preferences-desktop-wallpaper-symbolic"
+APP_ICON_NAME = "mint-dynamic-theme"
 
 WALLPAPER_MAX_CHARS = 38
 THEME_MAX_CHARS = 38
@@ -43,6 +53,22 @@ THEME_MAX_CHARS = 38
 MODE_LABELS = ("dark", "light", "auto", "schedule")
 
 COLOR_MODE_LABELS = ("dominant", "vibrant")
+
+
+def tray_icon_name() -> str:
+    """Symbolic icon for the panel, with a theme fallback while developing.
+
+    Symbolic icons are recoloured by Cinnamon/MATE/XFCE, so the same asset
+    works on light and dark panels.
+    """
+    if GUI_AVAILABLE:
+        try:
+            theme = Gtk.IconTheme.get_default()
+            if theme is not None and theme.has_icon(TRAY_ICON_NAME):
+                return TRAY_ICON_NAME
+        except Exception:
+            pass
+    return TRAY_ICON_FALLBACK
 
 
 def mode_label(mode: str) -> str:
@@ -79,7 +105,7 @@ def _autostart_content(enabled: bool) -> str:
         "Name=Mint Dynamic Theme Tray\n"
         f"Comment={_('System tray for Mint Dynamic Theme')}\n"
         f"Exec={AUTOSTART_EXEC}\n"
-        "Icon=mint-dynamic-theme\n"
+        f"Icon={APP_ICON_NAME}\n"
         "Terminal=false\n"
         f"X-GNOME-Autostart-enabled={autostart}\n"
         f"Hidden={hidden}\n"
@@ -243,13 +269,14 @@ class MDTTrayApp:
         self.demo = bool(demo or os.getenv("MDT_TRAY_DEMO"))
         self._settings_window: Optional[MDTSettingsWindow] = None
 
-        # Native XApp tray icon
+        # Native XApp tray icon. A symbolic icon is recoloured by the panel so
+        # it integrates with both light and dark Mint themes.
         self.icon = XApp.StatusIcon()
 
         self.icon.set_name("mint-dynamic-theme")
         self.icon.set_label("MDT")
         self.icon.set_tooltip_text("Mint Dynamic Theme")
-        self.icon.set_icon_name("mint-dynamic-theme")
+        self.icon.set_icon_name(tray_icon_name())
 
         # Menu state variables
         self.status_item: Optional[Gtk.MenuItem] = None
@@ -257,6 +284,11 @@ class MDTTrayApp:
         self.theme_item: Optional[Gtk.MenuItem] = None
         self.start_item: Optional[Gtk.MenuItem] = None
         self.pause_item: Optional[Gtk.MenuItem] = None
+        self.reapply_item: Optional[Gtk.MenuItem] = None
+        self.color_menu_item: Optional[Gtk.MenuItem] = None
+        self.settings_item: Optional[Gtk.MenuItem] = None
+        self.about_item: Optional[Gtk.MenuItem] = None
+        self.exit_item: Optional[Gtk.MenuItem] = None
 
         # Build menu once
         self.menu = self.build_menu()
@@ -282,12 +314,8 @@ class MDTTrayApp:
 
         return True
 
-    def _rebuild_menu(self) -> None:
-        self.menu = self.build_menu()
-        self.icon.set_primary_menu(self.menu)
-
     def refresh_menu_labels(self) -> None:
-        """Updates menu labels from daemon state."""
+        """Updates menu labels from daemon state and the active language."""
 
         state = describe_status(status_snapshot(demo=self.demo))
 
@@ -304,6 +332,7 @@ class MDTTrayApp:
                 )
             )
         if self.start_item:
+            self.start_item.set_label(_("Start Daemon"))
             self.start_item.set_visible(not state["running"])
         if self.pause_item:
             self.pause_item.set_visible(state["running"])
@@ -312,6 +341,16 @@ class MDTTrayApp:
                 self.pause_item.set_label(_("Resume Monitoring"))
             else:
                 self.pause_item.set_label(_("Pause Monitoring"))
+        if self.reapply_item:
+            self.reapply_item.set_label(_("Re-apply Now"))
+        if self.color_menu_item:
+            self.color_menu_item.set_label(_("Force Theme Color"))
+        if self.settings_item:
+            self.settings_item.set_label(_("Settings…"))
+        if self.about_item:
+            self.about_item.set_label(_("About"))
+        if self.exit_item:
+            self.exit_item.set_label(_("Close Tray"))
 
         self.icon.set_tooltip_text(f"Mint Dynamic Theme — {state['state']}")
 
@@ -350,14 +389,12 @@ class MDTTrayApp:
         menu.append(self.pause_item)
 
         # Re-apply now
-        reapply_item = Gtk.MenuItem(label=_("Re-apply Now"))
-
-        reapply_item.connect("activate", self.on_reapply)
-
-        menu.append(reapply_item)
+        self.reapply_item = Gtk.MenuItem(label=_("Re-apply Now"))
+        self.reapply_item.connect("activate", self.on_reapply)
+        menu.append(self.reapply_item)
 
         # Force color submenu
-        color_menu_item = Gtk.MenuItem(label=_("Force Theme Color"))
+        self.color_menu_item = Gtk.MenuItem(label=_("Force Theme Color"))
 
         color_sub = Gtk.Menu()
 
@@ -368,30 +405,26 @@ class MDTTrayApp:
 
             color_sub.append(item)
 
-        color_menu_item.set_submenu(color_sub)
+        self.color_menu_item.set_submenu(color_sub)
 
-        menu.append(color_menu_item)
+        menu.append(self.color_menu_item)
 
         menu.append(Gtk.SeparatorMenuItem())
 
         # Settings window (profile, mode, notifications, language, ...)
-        settings_item = Gtk.MenuItem(label=_("Settings…"))
-        settings_item.connect("activate", self.on_open_settings)
-        menu.append(settings_item)
+        self.settings_item = Gtk.MenuItem(label=_("Settings…"))
+        self.settings_item.connect("activate", self.on_open_settings)
+        menu.append(self.settings_item)
 
         # About
-        about_item = Gtk.MenuItem(label=_("About"))
-
-        about_item.connect("activate", self.on_about)
-
-        menu.append(about_item)
+        self.about_item = Gtk.MenuItem(label=_("About"))
+        self.about_item.connect("activate", self.on_about)
+        menu.append(self.about_item)
 
         # Exit
-        exit_item = Gtk.MenuItem(label=_("Close Tray"))
-
-        exit_item.connect("activate", self.on_exit)
-
-        menu.append(exit_item)
+        self.exit_item = Gtk.MenuItem(label=_("Close Tray"))
+        self.exit_item.connect("activate", self.on_exit)
+        menu.append(self.exit_item)
 
         menu.show_all()
 
@@ -403,9 +436,16 @@ class MDTTrayApp:
 
         return menu
 
-    def on_start_daemon(self, menu_item: Gtk.MenuItem) -> None:
+    def on_start_daemon(self, menu_item: Optional[Gtk.MenuItem]) -> None:
         log.info("Starting daemon from tray")
-        commands = [["systemctl", "--user", "start", "mdt"], ["mdt", "start"]]
+        # The tray runs as the user, so it can launch the application's own
+        # foreground command in a detached session. This avoids depending on
+        # systemd (or calling systemctl) just to control the daemon.
+        commands = [["mdt", "start"]]
+        if sys.executable:
+            commands.append(
+                [sys.executable, "-m", "mint_dynamic_theme.cli", "start"]
+            )
         for command in commands:
             try:
                 subprocess.Popen(
@@ -464,13 +504,24 @@ class MDTTrayApp:
         if self._settings_window is not None:
             self._settings_window.present()
             return
+        # Let the tray menu finish closing before showing a window. Showing it
+        # from the menu item's activate handler can leave GTK/XApp processing
+        # events for a menu that is already gone (segfault on close).
+        GLib.timeout_add(60, self._show_settings_window)
+
+    def _show_settings_window(self) -> bool:
+        if self._settings_window is not None:
+            self._settings_window.present()
+            return False
         window = MDTSettingsWindow(self, demo=self.demo)
         window.connect("destroy", self._on_settings_destroyed)
         self._settings_window = window
         window.present()
+        return False
 
     def _on_settings_destroyed(self, window) -> None:
-        self._settings_window = None
+        if self._settings_window is window:
+            self._settings_window = None
 
     def on_open_config(self, menu_item: Optional[Gtk.MenuItem] = None) -> None:
         try:
@@ -516,7 +567,9 @@ class MDTTrayApp:
             log.error(f"Error clearing history: {e}")
 
     def on_about(self, menu_item: Optional[Gtk.MenuItem] = None) -> None:
+        GLib.timeout_add(60, self._show_about)
 
+    def _show_about(self) -> bool:
         dialog = Gtk.AboutDialog()
 
         dialog.set_program_name(APP_INFO["app"])
@@ -535,13 +588,14 @@ class MDTTrayApp:
 
         dialog.set_website_label("Web")
 
-        dialog.set_logo_icon_name("mint-dynamic-theme")
+        dialog.set_logo_icon_name(APP_ICON_NAME)
 
         dialog.set_modal(True)
 
         dialog.present()
 
         dialog.connect("response", lambda d, r: d.destroy())
+        return False
 
     def on_exit(self, menu_item: Optional[Gtk.MenuItem] = None) -> None:
 
@@ -617,16 +671,21 @@ if GUI_AVAILABLE:
             self._add_row(grid, row, _("Color extraction"), self.color_mode_combo)
             row += 1
 
-            # Language
+            # Language. An empty value means "follow the system locale",
+            # which is the default for new installations.
             self.language_combo = Gtk.ComboBoxText()
-            self._languages = available_languages() or [current_lang()]
-            for language in self._languages:
-                self.language_combo.append_text(language)
-            self.language_combo.set_active(
-                self._languages.index(current_lang())
-                if current_lang() in self._languages
-                else 0
+            self._languages = [""] + available_languages()
+            self.language_combo.append_text(
+                _("System default ({lang})").format(
+                    lang=catalog_language(system_language())
+                )
             )
+            for language in self._languages[1:]:
+                self.language_combo.append_text(language)
+            saved_language = str(CONFIG_MANAGER.get("language", "") or "").strip()
+            if saved_language not in self._languages:
+                saved_language = ""
+            self.language_combo.set_active(self._languages.index(saved_language))
             self._add_row(grid, row, _("Language"), self.language_combo)
             row += 1
 
@@ -750,7 +809,7 @@ if GUI_AVAILABLE:
                 CONFIG_MANAGER.get_color_mode(),
             )
             language = self._combo_value(
-                self.language_combo, self._languages, current_lang()
+                self.language_combo, self._languages, ""
             )
             exclusions = [
                 pattern.strip()
@@ -777,8 +836,11 @@ if GUI_AVAILABLE:
             if autostart_changed:
                 manage_autostart_desktop_file(autostart)
 
-            os.environ["MDT_LANG"] = language
-            self.app._rebuild_menu()
+            if language:
+                os.environ["MDT_LANG"] = language
+            else:
+                os.environ.pop("MDT_LANG", None)
+            self.app.refresh_menu_labels()
             try_request("reload")
             self.app.refresh_menu_labels()
             log.info("Settings saved from tray")
