@@ -3,6 +3,7 @@ import json
 import locale
 import logging
 import os
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Optional
 
@@ -16,6 +17,19 @@ CONFIG_DIR = os.getenv("MDT_CONFIG_DIR") or f"{XDG_CONFIG_HOME}/mint-dynamic-the
 
 CONFIG_FILE = f"{CONFIG_DIR}/config.json"
 THEMES_FILE = f"{CONFIG_DIR}/themes.json"
+
+# Runtime state (PID file) belongs in tmpfs when available. Keeping it out of
+# the config directory avoids one SSD write per daemon start/stop.
+_RUNTIME_BASE = os.getenv("XDG_RUNTIME_DIR")
+if _RUNTIME_BASE and os.path.isdir(_RUNTIME_BASE):
+    RUNTIME_DIR = os.path.join(_RUNTIME_BASE, "mint-dynamic-theme")
+else:
+    RUNTIME_DIR = CONFIG_DIR
+
+# Settings that require the daemon to re-resolve and re-apply the theme.
+THEME_CONFIG_KEYS = frozenset(
+    {"theme_profile", "mode", "color_mode", "schedule", "apply", "exclusions"}
+)
 
 DEFAULT_COLOR_QUALITY = 300
 DEFAULT_CACHE_SIZE = 32
@@ -70,13 +84,31 @@ def _int_env(primary: str, legacy: str, default: int, minimum: int, maximum: int
 def ensure_config_dir() -> None:
     """Creates the configuration directory on demand.
 
-    This used to run at import time, which made tests and read-only imports
-    create files in the user's home. It is now explicit and idempotent.
+    The ``isdir`` check avoids the failed ``mkdir`` syscall that
+    ``makedirs(..., exist_ok=True)`` still performs on every call. This
+    function used to run from every config read, which generated a constant
+    stream of pointless syscalls in the tray.
     """
+    if os.path.isdir(CONFIG_DIR):
+        return
     try:
-        os.makedirs(CONFIG_DIR, exist_ok=True)
+        os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
     except OSError as e:
         log.error("Could not create config directory %s: %s", CONFIG_DIR, e)
+
+
+def _remove_stale_temp(path: str, max_age: float = 3600.0) -> None:
+    """Removes a leftover ``.tmp`` file from an interrupted atomic write.
+
+    Only old temporaries are removed so a concurrent writer is never
+    disturbed; an active write replaces its temporary file almost instantly.
+    """
+    temp_file = f"{path}.tmp"
+    try:
+        if time.time() - os.path.getmtime(temp_file) > max_age:
+            os.remove(temp_file)
+    except OSError:
+        pass
 
 
 @contextmanager
@@ -104,7 +136,10 @@ CONFIG_PATHS: Dict[str, Any] = {
     ),
     "cache_size": _int_env("MDT_CACHE_SIZE", "CACHE_SIZE", DEFAULT_CACHE_SIZE, 1, 512),
     "log_file": f"{CONFIG_DIR}/errors.log",
-    "pid_file": f"{CONFIG_DIR}/daemon.pid",
+    "pid_file": f"{RUNTIME_DIR}/daemon.pid",
+    # Older releases kept the PID file in the config directory. It is still
+    # read so an in-flight daemon keeps being detected after an upgrade.
+    "legacy_pid_file": f"{CONFIG_DIR}/daemon.pid",
     "wall_file": f"{CONFIG_DIR}/wallpaper.json",
     "xfce_wallpaper_dir": f"{HOME}/.cache/xfce4/desktop",
 }
@@ -123,13 +158,14 @@ class DynamicConfig:
         self.mtime: float = 0
         self._lock = threading.RLock()
         self.data = dict(DEFAULT_CONFIG)
+        _remove_stale_temp(self.file)
         self.load()
 
     def load(self) -> None:
         """Loads configuration from file if it has been modified"""
         with self._lock:
-            ensure_config_dir()
             if not os.path.exists(self.file):
+                ensure_config_dir()
                 self.save()
                 return
 
@@ -249,9 +285,7 @@ class DynamicConfig:
         Sets the notification state.
         state: True to enable, False to disable
         """
-        with self._lock:
-            self.data["notifications"] = bool(state)
-            self.save()
+        self._set_if_changed("notifications", bool(state))
 
     def get_tray_autostart(self) -> bool:
         """Gets whether the tray icon should start automatically."""
@@ -261,9 +295,7 @@ class DynamicConfig:
 
     def set_tray_autostart(self, state: bool) -> None:
         """Sets whether the tray icon should start automatically."""
-        with self._lock:
-            self.data["tray_autostart"] = bool(state)
-            self.save()
+        self._set_if_changed("tray_autostart", bool(state))
 
     def get_paused(self) -> bool:
         """Gets whether the monitoring daemon is paused."""
@@ -273,9 +305,7 @@ class DynamicConfig:
 
     def set_paused(self, state: bool) -> None:
         """Sets whether the monitoring daemon is paused."""
-        with self._lock:
-            self.data["paused"] = bool(state)
-            self.save()
+        self._set_if_changed("paused", bool(state))
 
     def get_color_mode(self) -> str:
         """Returns ``dominant`` or ``vibrant``."""
@@ -328,11 +358,34 @@ class DynamicConfig:
             self.load()
             return self.data.get(key, default)
 
-    def set(self, key: str, value: Any) -> None:
-        """Sets an arbitrary configuration value and persists it."""
+    def _set_if_changed(self, key: str, value: Any) -> bool:
+        """Stores a value, saving only when it actually changed."""
         with self._lock:
+            if key in self.data and self.data[key] == value:
+                return False
             self.data[key] = value
             self.save()
+            return True
+
+    def set(self, key: str, value: Any) -> None:
+        """Sets an arbitrary configuration value and persists it."""
+        self._set_if_changed(key, value)
+
+    def set_many(self, values: Dict[str, Any]) -> list:
+        """Updates several settings with a single atomic write.
+
+        Returns the list of keys whose value changed, so callers can decide
+        whether the daemon needs a full reload.
+        """
+        with self._lock:
+            changed = []
+            for key, value in values.items():
+                if key not in self.data or self.data[key] != value:
+                    self.data[key] = value
+                    changed.append(key)
+            if changed:
+                self.save()
+            return changed
 
 
 class ManualWallpaper:
@@ -351,6 +404,7 @@ class ManualWallpaper:
         import threading
 
         self._lock = threading.RLock()
+        _remove_stale_temp(self.file)
         self.load()
 
     @staticmethod
@@ -383,10 +437,10 @@ class ManualWallpaper:
     def load(self) -> None:
         """Loads associations from file if it has been modified"""
         with self._lock:
-            ensure_config_dir()
             if not os.path.exists(self.file):
                 self.history = []
                 self._index = {}
+                ensure_config_dir()
                 self.save()
                 return
 
@@ -469,8 +523,9 @@ class ManualWallpaper:
                     with os.fdopen(fd, "w") as f:
                         json.dump(payload, f, indent=2)
                         f.flush()
-                        os.fsync(f.fileno())
 
+                    # No fsync here: wallpaper associations are a rebuildable
+                    # cache. Atomic replace still protects against corruption.
                     os.replace(temp_file, self.file)
                     try:
                         self.mtime = os.path.getmtime(self.file)
@@ -512,13 +567,10 @@ class ManualWallpaper:
             self.load()
             entry = self._normalize_entry(wallpaper, color)
 
-            if self.history:
-                last = self.history[-1]
-                if (
-                    last.get("wallpaper") == entry["wallpaper"]
-                    and last.get("color") == entry["color"]
-                ):
-                    return
+            # Check the whole index, not just the last entry. Re-selecting the
+            # same color for a wallpaper must not rewrite the file.
+            if self._index.get(self._normalize_path(entry["wallpaper"])) == entry["color"]:
+                return
 
             new_history = [
                 e for e in self.history if e.get("wallpaper") != entry["wallpaper"]

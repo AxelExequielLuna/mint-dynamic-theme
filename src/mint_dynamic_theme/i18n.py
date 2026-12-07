@@ -31,6 +31,7 @@ import locale
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -55,6 +56,18 @@ _lock = threading.RLock()
 # Track available languages for optional background preload.
 _available_langs: list = []
 
+# The saved preference is cached for a few seconds. Without this, every
+# translated label in the tray triggered a config stat (and, in older
+# versions, a failed mkdir) on each refresh.
+_saved_language_cache: Optional[tuple] = None
+SAVED_LANGUAGE_TTL = 5.0
+
+
+def invalidate_language_cache() -> None:
+    """Forget the cached saved language, e.g. after the setting changes."""
+    global _saved_language_cache
+    _saved_language_cache = None
+
 
 def _normalize(lang: str) -> str:
     """Normalize a locale string like ``es_AR.UTF-8`` to ``es_AR`` / ``es``."""
@@ -69,12 +82,20 @@ def _normalize(lang: str) -> str:
 
 def _saved_language() -> str:
     """Language persisted in config.json (best effort, no import cycle)."""
+    global _saved_language_cache
+    now = time.monotonic()
+    cached = _saved_language_cache
+    if cached is not None and now - cached[0] < SAVED_LANGUAGE_TTL:
+        return cached[1]
+
     try:
         from .config import CONFIG_MANAGER
 
-        return str(CONFIG_MANAGER.get("language", "") or "").strip()
+        value = str(CONFIG_MANAGER.get("language", "") or "").strip()
     except Exception:
-        return ""
+        value = ""
+    _saved_language_cache = (now, value)
+    return value
 
 
 def _system_candidates() -> list:

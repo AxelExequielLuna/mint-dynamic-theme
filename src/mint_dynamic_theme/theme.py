@@ -331,6 +331,7 @@ class ThemeService:
             color_name, profile=profile, mode=mode
         )
         applied: Dict[str, str] = {}
+        changed = False
 
         for kind, name in themes.items():
             if selected is not None and kind not in selected:
@@ -338,10 +339,25 @@ class ThemeService:
             if not ThemeService.theme_exists(kind, name):
                 log.warning("Theme %s for %s is not installed; skipping", name, kind)
                 continue
+
+            # Avoid writing to dconf/xfconf when the desktop already uses the
+            # target theme. Re-applying the same values is the main source of
+            # unnecessary writes during reloads and startup.
+            try:
+                current = desktop.get_theme(kind)
+            except Exception:
+                current = None
+            if current == name:
+                applied[kind] = name
+                continue
+
             if desktop.apply_theme(kind, name):
                 applied[kind] = name
+                changed = True
 
-        if applied and notify:
+        # Only notify when something was actually applied; a no-op reload
+        # should be silent.
+        if changed and notify:
             ThemeService.notify_change(color_name)
 
         return applied

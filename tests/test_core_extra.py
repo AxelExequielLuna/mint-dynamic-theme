@@ -77,6 +77,41 @@ class TestThemeLookup(unittest.TestCase):
         self.assertEqual(desktop.apply_theme.call_count, 2)
         notify.assert_called_once_with("Red")
 
+    def test_apply_theme_set_skips_writes_when_already_applied(self):
+        desktop = MagicMock()
+        desktop.get_theme.side_effect = lambda kind: {
+            "gtk": "A",
+            "icon": "B",
+            "desktop": "C",
+        }[kind]
+        with patch.object(
+            ThemeService,
+            "get_themes_for_color",
+            return_value={"gtk": "A", "icon": "B", "desktop": "C"},
+        ):
+            with patch.object(ThemeService, "theme_exists", return_value=True):
+                with patch.object(ThemeService, "notify_change") as notify:
+                    applied = ThemeService.apply_theme_set(desktop, "Red")
+        self.assertEqual(applied, {"gtk": "A", "icon": "B", "desktop": "C"})
+        desktop.apply_theme.assert_not_called()
+        notify.assert_not_called()
+
+    def test_apply_theme_set_only_applies_changed_kinds(self):
+        desktop = MagicMock()
+        desktop.get_theme.side_effect = lambda kind: {"gtk": "A"}.get(kind)
+        desktop.apply_theme.return_value = True
+        with patch.object(
+            ThemeService,
+            "get_themes_for_color",
+            return_value={"gtk": "A", "icon": "B"},
+        ):
+            with patch.object(ThemeService, "theme_exists", return_value=True):
+                with patch.object(ThemeService, "notify_change") as notify:
+                    applied = ThemeService.apply_theme_set(desktop, "Red")
+        self.assertEqual(applied, {"gtk": "A", "icon": "B"})
+        desktop.apply_theme.assert_called_once_with("icon", "B")
+        notify.assert_called_once_with("Red")
+
 
 class TestManualWallpaperIndex(unittest.TestCase):
     def test_get_for_wallpaper_is_normalized(self):

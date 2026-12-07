@@ -119,6 +119,15 @@ class TestPidFileManager(unittest.TestCase):
 
         self.assertFalse(os.path.exists(pid_path))
 
+    def test_creates_missing_parent_directory(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_path = os.path.join(tmp, "runtime", "mint-dynamic-theme", "daemon.pid")
+            with pid_file_manager(pid_path):
+                self.assertTrue(os.path.exists(pid_path))
+            self.assertFalse(os.path.exists(pid_path))
+
 
 class TestGetDaemonStatus(unittest.TestCase):
     def test_no_pid_file(self):
@@ -175,6 +184,26 @@ class TestGetDaemonStatus(unittest.TestCase):
                 )
         finally:
             os.remove(pid_path)
+
+    @patch("mint_dynamic_theme.utils.is_pid_running", return_value=True)
+    @patch("mint_dynamic_theme.utils.is_mdt_process", return_value=True)
+    def test_legacy_pid_file_is_used_as_fallback(self, mock_mdt, mock_is_running):
+        legacy_path = "/tmp/legacy.pid"
+        with open(legacy_path, "w") as f:
+            f.write("12345")
+        try:
+            with patch(
+                "mint_dynamic_theme.utils.CONFIG_PATHS",
+                {
+                    "pid_file": "/tmp/missing-runtime.pid",
+                    "legacy_pid_file": legacy_path,
+                },
+            ):
+                self.assertEqual(
+                    get_daemon_status(), {"status": "running", "pid": 12345}
+                )
+        finally:
+            os.remove(legacy_path)
 
 
 if __name__ == "__main__":

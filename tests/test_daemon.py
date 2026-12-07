@@ -42,6 +42,29 @@ class TestDaemonDetectDesktop(unittest.TestCase):
         self.assertIn("profile", snapshot)
 
 
+class TestSchedulerLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.daemon = Daemon()
+
+    def test_scheduler_starts_for_schedule_and_auto(self):
+        for mode in ("schedule", "auto"):
+            with patch.object(CONFIG_MANAGER, "get_mode", return_value=mode):
+                with patch.object(self.daemon, "_start_scheduler") as start:
+                    with patch.object(self.daemon, "_stop_scheduler") as stop:
+                        self.daemon._sync_scheduler()
+            start.assert_called_once()
+            stop.assert_not_called()
+
+    def test_scheduler_stops_for_fixed_modes(self):
+        for mode in ("dark", "light"):
+            with patch.object(CONFIG_MANAGER, "get_mode", return_value=mode):
+                with patch.object(self.daemon, "_start_scheduler") as start:
+                    with patch.object(self.daemon, "_stop_scheduler") as stop:
+                        self.daemon._sync_scheduler()
+            start.assert_not_called()
+            stop.assert_called_once()
+
+
 class TestDaemonProcess(unittest.TestCase):
     def setUp(self):
         self.daemon = Daemon()

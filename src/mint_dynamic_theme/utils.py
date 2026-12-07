@@ -2,30 +2,37 @@ import fnmatch
 import logging
 import os
 from contextlib import contextmanager
+from logging.handlers import RotatingFileHandler
 from typing import Iterable, Optional
 
 from .config import CONFIG_PATHS, MAX_LOG_SIZE
 
-class RotatingFileHandlerSafe(logging.Handler):
-    """Handler that limits the log file size"""
+
+class RotatingFileHandlerSafe(RotatingFileHandler):
+    """Size-limited log handler that keeps the file open between records.
+
+    The previous implementation opened and closed the file for every log
+    line, which is wasteful when ``MDT_LOG_LEVEL`` is set to INFO or DEBUG.
+    """
+
     def __init__(self, filename, max_bytes=MAX_LOG_SIZE):
-        super().__init__()
-        self.filename = filename
-        self.max_bytes = max_bytes
+        super().__init__(
+            filename,
+            maxBytes=max_bytes,
+            backupCount=1,
+            encoding="utf-8",
+            delay=True,
+        )
 
     def emit(self, record):
         try:
-            if os.path.exists(self.filename) and os.path.getsize(self.filename) > self.max_bytes:
-                backup = f"{self.filename}.old"
-                if os.path.exists(backup):
-                    os.remove(backup)
-                os.rename(self.filename, backup)
-
-            msg = self.format(record)
-            with open(self.filename, 'a') as f:
-                f.write(msg + '\n')
+            folder = os.path.dirname(self.baseFilename)
+            if folder and not os.path.isdir(folder):
+                os.makedirs(folder, mode=0o700, exist_ok=True)
+            super().emit(record)
         except Exception:
-            pass
+            self.handleError(record)
+
 
 def setup_logging():
     level_name = os.getenv("MDT_LOG_LEVEL", "ERROR").upper()
@@ -37,11 +44,15 @@ def setup_logging():
     )
     return logging.getLogger("mint-dynamic-theme")
 
+
 @contextmanager
 def pid_file_manager(pid_path: str):
     """Context manager for safely managing the PID file."""
     log = logging.getLogger("mint-dynamic-theme")
     try:
+        folder = os.path.dirname(pid_path)
+        if folder and not os.path.isdir(folder):
+            os.makedirs(folder, mode=0o700, exist_ok=True)
         fd = os.open(pid_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(str(os.getpid()))
@@ -56,6 +67,7 @@ def pid_file_manager(pid_path: str):
                 os.remove(pid_path)
         except OSError as e:
             log.error(f"Error removing PID file: {e}")
+
 
 def is_excluded(wallpaper: Optional[str], patterns: Optional[Iterable[str]]) -> bool:
     """Returns whether a wallpaper matches any exclusion glob."""
@@ -84,9 +96,10 @@ def is_pid_running(pid: int) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True # Exists but without permissions
+        return True  # Exists but without permissions
     except Exception:
         return False
+
 
 def is_mdt_process(pid: int) -> bool:
     """Checks whether the PID really corresponds to the mdt daemon.
@@ -113,24 +126,40 @@ def is_mdt_process(pid: int) -> bool:
     )
     return mdt_marker and "start" in rest
 
+
+def _pid_candidates() -> list:
+    """PID files to inspect, newest location first, without duplicates."""
+    candidates = []
+    for key in ("pid_file", "legacy_pid_file"):
+        path = CONFIG_PATHS.get(key)
+        if path and path not in candidates:
+            candidates.append(path)
+    return candidates
+
+
 def get_daemon_status() -> dict:
-    pid_file = CONFIG_PATHS["pid_file"]
-    if os.path.exists(pid_file):
+    last: dict = {"status": "stopped"}
+    for pid_file in _pid_candidates():
+        if not os.path.exists(pid_file):
+            continue
         try:
-            with open(pid_file, 'r') as f:
+            with open(pid_file, "r") as f:
                 content = f.read().strip()
-                if not content:
-                     return {"status": "stopped", "pid": None}
-                pid = int(content)
+            if not content:
+                last = {"status": "stopped", "pid": None}
+                continue
+            pid = int(content)
 
             status = "running" if is_pid_running(pid) else "dead"
             if status == "running":
                 if not is_mdt_process(pid):
                     # Recycled PID: there is a process running with that PID
                     # but it is NOT the mdt daemon. Treat as dead/stale.
-                    return {"status": "dead", "pid": pid, "stale": True}
-            return {"status": status, "pid": pid}
+                    last = {"status": "dead", "pid": pid, "stale": True}
+                    continue
+            last = {"status": status, "pid": pid}
+            if status == "running":
+                return last
         except Exception as e:
             return {"status": "error", "error": str(e)}
-    else:
-        return {"status": "stopped"}
+    return last

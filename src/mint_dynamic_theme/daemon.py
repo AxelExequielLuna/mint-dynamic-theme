@@ -68,7 +68,7 @@ class Daemon:
                 self.ipc_server = None
 
             self._process()  # Initial run
-            self._start_scheduler()
+            self._sync_scheduler()
             self._start_theme_monitor()
             backoff = 1
             while self.running:
@@ -104,6 +104,20 @@ class Daemon:
             if self.ipc_server is not None:
                 self.ipc_server.stop()
                 self.ipc_server = None
+
+    def _scheduler_needed(self) -> bool:
+        """Only light/dark scheduling needs the periodic reevaluation thread."""
+        try:
+            return CONFIG_MANAGER.get_mode() in ("schedule", "auto")
+        except Exception:
+            return False
+
+    def _sync_scheduler(self) -> None:
+        """Starts or stops the scheduler according to the current mode."""
+        if self._scheduler_needed():
+            self._start_scheduler()
+        else:
+            self._stop_scheduler()
 
     def _start_scheduler(self) -> None:
         """Starts the periodic light/dark reevaluation thread."""
@@ -274,6 +288,7 @@ class Daemon:
             self.last_wallpaper = None
             self.last_theme = None
             self.last_mode = None
+            self._sync_scheduler()
             self._process()
             return self.status_snapshot()
 
