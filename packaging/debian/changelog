@@ -1,3 +1,23 @@
+mint-dynamic-theme (4.1.3-1) unstable; urgency=medium
+
+  * New version 4.1.3.
+  * Save tray settings with a single atomic config write and skip values that
+    did not change.
+  * Avoid redundant gsettings/xfconf writes when the target theme is already
+    applied, and only notify when something really changed.
+  * Stop creating the config directory on every read, eliminating the failed
+    mkdir syscalls reported from the tray.
+  * Avoid rewriting wallpaper associations for existing mappings and drop the
+    fsync for that rebuildable cache.
+  * Move the PID file to XDG_RUNTIME_DIR and only run the scheduler thread in
+    schedule/auto modes.
+  * Poll the tray every 5 seconds, refresh when its menu opens, and cache the
+    resolved UI language.
+  * Keep the log file open between records instead of reopening it per line.
+  * Only reload the daemon for settings that affect the theme.
+
+ -- Axel Luna <me@axel-luna.com.ar>  Mon, 07 Dec 2026 01:50:59 -0300
+
 mint-dynamic-theme (4.1.2-1) unstable; urgency=medium
 
   * New version 4.1.2.
