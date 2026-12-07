@@ -34,6 +34,7 @@
   "State: Loading...": "Estado: Cargando...",
   "State: Not Running": "Estado: No Ejecutando",
   "State: Paused": "Estado: Pausado",
+  "System default ({lang})": "Predeterminado del sistema ({lang})",
   "System tray for Mint Dynamic Theme": "Bandeja del sistema para Mint Dynamic Theme",
   "The entire wallpaper and associated color history will be removed.\n\nThis action cannot be undone.": "Se eliminará todo el historial de wallpapers y colores asociados.\n\nEsta acción no se puede deshacer.",
   "Theme applied: {color}": "Tema aplicado: {color}",

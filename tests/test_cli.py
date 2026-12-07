@@ -47,6 +47,8 @@ class TestCliParsing(unittest.TestCase):
 
     def test_parse_language(self):
         self.assertEqual(cli._parse_config_value("language", "es"), "es")
+        self.assertEqual(cli._parse_config_value("language", "system"), "")
+        self.assertEqual(cli._parse_config_value("language", ""), "")
 
 
 class TestCliCommands(unittest.TestCase):

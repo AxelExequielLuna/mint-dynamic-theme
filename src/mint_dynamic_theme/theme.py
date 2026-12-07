@@ -33,6 +33,41 @@ def _light_variant(name: str) -> str:
     return name.replace("-Dark", "", 1)
 
 
+def _theme_color_suffix(color: str) -> str:
+    """Colour names that Mint-X/Mint-L do not ship as standalone themes."""
+    return {"Cyan": "Teal", "Navy": "Blue", "Yellow": "Sand"}.get(color, color)
+
+
+def _icon_color_suffix(color: str) -> str:
+    """Mint-X/Mint-L icons exist for Yellow, but not for Cyan/Navy."""
+    return {"Cyan": "Teal", "Navy": "Blue"}.get(color, color)
+
+
+def _mint_x_names(color: str) -> Dict[str, str]:
+    suffix = _theme_color_suffix(color)
+    icon_suffix = _icon_color_suffix(color)
+    if color == "Green":
+        return {"gtk": "Mint-X", "icon": "Mint-X", "desktop": "Mint-X"}
+    return {
+        "gtk": f"Mint-X-{suffix}",
+        "icon": f"Mint-X-{icon_suffix}",
+        "desktop": f"Mint-X-{suffix}",
+    }
+
+
+def _mint_l_names(color: str, dark: bool) -> Dict[str, str]:
+    suffix = _theme_color_suffix(color)
+    icon_suffix = _icon_color_suffix(color)
+    prefix = "Mint-L-Dark" if dark else "Mint-L"
+    if color == "Green":
+        return {"gtk": prefix, "icon": "Mint-L", "desktop": prefix}
+    return {
+        "gtk": f"{prefix}-{suffix}",
+        "icon": f"Mint-L-{icon_suffix}",
+        "desktop": f"{prefix}-{suffix}",
+    }
+
+
 def _default_profiles() -> dict:
     colors = {}
     for color, dark_names in THEME_MAPPING.items():
@@ -42,6 +77,18 @@ def _default_profiles() -> dict:
             "desktop": _light_variant(dark_names["desktop"]),
         }
         colors[color] = {"dark": dict(dark_names), "light": light_names}
+
+    mint_x = {
+        color: {"dark": _mint_x_names(color), "light": _mint_x_names(color)}
+        for color in THEME_MAPPING
+    }
+    mint_l = {
+        color: {
+            "dark": _mint_l_names(color, dark=True),
+            "light": _mint_l_names(color, dark=False),
+        }
+        for color in THEME_MAPPING
+    }
     return {
         "version": 1,
         "default_profile": "mint-y",
@@ -49,7 +96,15 @@ def _default_profiles() -> dict:
             "mint-y": {
                 "name": "Mint-Y",
                 "colors": colors,
-            }
+            },
+            "mint-x": {
+                "name": "Mint-X",
+                "colors": mint_x,
+            },
+            "mint-l": {
+                "name": "Mint-L",
+                "colors": mint_l,
+            },
         },
     }
 

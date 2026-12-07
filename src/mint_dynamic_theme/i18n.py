@@ -5,8 +5,12 @@ JSON catalogs stored under ``mint_dynamic_theme/locales/<lang>/messages.json``.
 
 The active language is resolved from (in order of precedence):
   1. The ``MDT_LANG`` environment variable (e.g. ``es``, ``es_AR``).
-  2. The ``LANG`` / ``LC_ALL`` / ``LC_MESSAGES`` locale environment variables.
-  3. The English catalog as fallback.
+  2. The language saved in ``config.json`` (an explicit user choice).
+  3. The ``LANG`` / ``LC_ALL`` / ``LC_MESSAGES`` / ``LANGUAGE`` system locale.
+  4. The English catalog as the final fallback.
+
+When no language has been saved explicitly, the system locale wins, so a
+Spanish system shows the UI in Spanish even before the user opens settings.
 
 Loading is lazy and the resulting catalog is cached per language, so the
 first ``_()`` call in a hot path reads the file at most once per language
@@ -23,6 +27,7 @@ script keeps these catalogs in sync with the ``_()`` strings found in the code.
 """
 
 import json
+import locale
 import logging
 import os
 import threading
@@ -72,6 +77,45 @@ def _saved_language() -> str:
         return ""
 
 
+def _system_candidates() -> list:
+    """Return the locale codes reported by the environment."""
+    candidates = []
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        raw = os.getenv(var, "").strip()
+        if not raw:
+            continue
+        for part in raw.split(":"):
+            part = part.strip()
+            if part:
+                candidates.append(_normalize(part))
+    if not candidates:
+        try:
+            detected = locale.getlocale()[0]
+        except Exception:
+            detected = ""
+        if detected:
+            candidates.append(_normalize(detected))
+    return candidates
+
+
+def system_language() -> str:
+    """System locale, ignoring MDT_LANG and the saved preference."""
+    candidates = _system_candidates()
+    return candidates[0] if candidates else DEFAULT_LANG
+
+
+def catalog_language(lang: Optional[str] = None) -> str:
+    """Map a regional locale (es_AR) to an available catalog (es)."""
+    normalized = _normalize(lang or system_language())
+    available = available_languages()
+    if normalized in available:
+        return normalized
+    base = normalized.split("_", 1)[0]
+    if base in available:
+        return base
+    return DEFAULT_LANG
+
+
 def _candidate_langs() -> list:
     """Return the ordered list of candidate locale codes."""
     explicit = os.getenv("MDT_LANG", "").strip()
@@ -82,12 +126,7 @@ def _candidate_langs() -> list:
     if saved:
         return [_normalize(saved)]
 
-    candidates = []
-    for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
-        val = os.getenv(var, "").strip()
-        if val:
-            candidates.append(_normalize(val))
-    return [c for c in candidates if c] or [DEFAULT_LANG]
+    return _system_candidates() or [DEFAULT_LANG]
 
 
 def _load_catalog(lang: str) -> dict:

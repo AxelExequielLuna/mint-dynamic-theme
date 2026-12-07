@@ -1,5 +1,6 @@
 import fcntl
 import json
+import locale
 import logging
 import os
 from contextlib import contextmanager
@@ -21,7 +22,7 @@ DEFAULT_CACHE_SIZE = 32
 MAX_LOG_SIZE = 10 * 1024 * 1024  # 10MB
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "schema_version": 2,
+    "schema_version": 3,
     "notifications": True,
     "tray_autostart": False,
     "paused": False,
@@ -34,6 +35,25 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "exclusions": [],
     "learn_overrides": True,
 }
+
+
+def _system_language_base() -> str:
+    """Best-effort base system locale used by the config migration."""
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        raw = os.getenv(var, "").strip()
+        if not raw:
+            continue
+        for part in raw.split(":"):
+            part = part.strip()
+            if part:
+                return (
+                    part.split(".")[0].replace("-", "_").split("_")[0].lower()
+                )
+    try:
+        detected = locale.getlocale()[0] or ""
+    except Exception:
+        detected = ""
+    return detected.split(".")[0].replace("-", "_").split("_")[0].lower()
 
 
 def _int_env(primary: str, legacy: str, default: int, minimum: int, maximum: int) -> int:
@@ -145,16 +165,29 @@ class DynamicConfig:
     def _migrate(self, loaded: Optional[Dict[str, Any]] = None) -> bool:
         """Fills in new settings without discarding existing values."""
         changed = False
+        version = 0
         if loaded is not None:
-            version = loaded.get("schema_version")
-            if not isinstance(version, int) or version < 2:
+            raw_version = loaded.get("schema_version")
+            version = raw_version if isinstance(raw_version, int) else 0
+            if version < 3:
                 changed = True
             if any(key not in loaded for key in DEFAULT_CONFIG):
                 changed = True
-        elif self.data.get("schema_version") != 2:
-            changed = True
+        else:
+            raw_version = self.data.get("schema_version")
+            version = raw_version if isinstance(raw_version, int) else 0
+            if version != 3:
+                changed = True
 
-        self.data["schema_version"] = 2
+        # 4.1.x could persist English when the settings window was opened on a
+        # non-English system. Treat that as the old automatic default so the
+        # UI follows the system locale again.
+        if version < 3 and self.data.get("language") == "en":
+            if _system_language_base() not in ("", "en"):
+                self.data["language"] = ""
+                changed = True
+
+        self.data["schema_version"] = 3
 
         for key in ("schedule", "apply"):
             default = DEFAULT_CONFIG[key]

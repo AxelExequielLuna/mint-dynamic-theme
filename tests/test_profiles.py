@@ -25,6 +25,38 @@ class TestThemeResolver(unittest.TestCase):
         self.assertEqual(light["gtk"], "Mint-Y-Red")
         self.assertEqual(dark["icon"], light["icon"])
 
+    def test_builtin_profiles_include_mint_x_and_mint_l(self):
+        resolver = ThemeResolver(path="/nonexistent/themes.json")
+        self.assertEqual(resolver.profiles(), ["mint-l", "mint-x", "mint-y"])
+
+    def test_mint_x_profile(self):
+        resolver = ThemeResolver(path="/nonexistent/themes.json")
+        dark = resolver.resolve("Blue", profile="mint-x", mode="dark")
+        light = resolver.resolve("Blue", profile="mint-x", mode="light")
+        self.assertEqual(dark["gtk"], "Mint-X-Blue")
+        self.assertEqual(light["gtk"], "Mint-X-Blue")
+        self.assertEqual(dark["icon"], "Mint-X-Blue")
+
+        green = resolver.resolve("Green", profile="mint-x", mode="dark")
+        self.assertEqual(green["gtk"], "Mint-X")
+        self.assertEqual(green["icon"], "Mint-X")
+
+        yellow = resolver.resolve("Yellow", profile="mint-x", mode="light")
+        self.assertEqual(yellow["gtk"], "Mint-X-Sand")
+        self.assertEqual(yellow["icon"], "Mint-X-Yellow")
+
+    def test_mint_l_profile(self):
+        resolver = ThemeResolver(path="/nonexistent/themes.json")
+        dark = resolver.resolve("Red", profile="mint-l", mode="dark")
+        light = resolver.resolve("Red", profile="mint-l", mode="light")
+        self.assertEqual(dark["gtk"], "Mint-L-Dark-Red")
+        self.assertEqual(light["gtk"], "Mint-L-Red")
+        self.assertEqual(dark["icon"], "Mint-L-Red")
+
+        green = resolver.resolve("Green", profile="mint-l", mode="dark")
+        self.assertEqual(green["gtk"], "Mint-L-Dark")
+        self.assertEqual(green["icon"], "Mint-L")
+
     def test_user_profile_override(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "themes.json")
@@ -120,7 +152,7 @@ class TestConfigMigration(unittest.TestCase):
             ):
                 cfg = DynamicConfig()
 
-            self.assertEqual(cfg.get("schema_version"), 2)
+            self.assertEqual(cfg.get("schema_version"), 3)
             self.assertFalse(cfg.get_notifications())
             self.assertTrue(cfg.get_tray_autostart())
             self.assertEqual(cfg.get_mode(), "dark")
@@ -129,7 +161,53 @@ class TestConfigMigration(unittest.TestCase):
 
             with open(path, "r", encoding="utf-8") as f:
                 persisted = json.load(f)
-            self.assertEqual(persisted["schema_version"], 2)
+            self.assertEqual(persisted["schema_version"], 3)
+
+    def test_v2_english_default_follows_system_locale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"schema_version": 2, "language": "en"}, f)
+
+            with patch.object(config_module, "CONFIG_DIR", tmp), patch.object(
+                config_module, "CONFIG_FILE", path
+            ), patch.dict(
+                os.environ,
+                {
+                    "LC_ALL": "",
+                    "LC_MESSAGES": "",
+                    "LANG": "es_AR.UTF-8",
+                    "LANGUAGE": "",
+                },
+            ):
+                cfg = DynamicConfig()
+
+            self.assertEqual(cfg.get("language"), "")
+            with open(path, "r", encoding="utf-8") as f:
+                persisted = json.load(f)
+            self.assertEqual(persisted["schema_version"], 3)
+            self.assertEqual(persisted["language"], "")
+
+    def test_explicit_english_is_kept_on_english_system(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"schema_version": 2, "language": "en"}, f)
+
+            with patch.object(config_module, "CONFIG_DIR", tmp), patch.object(
+                config_module, "CONFIG_FILE", path
+            ), patch.dict(
+                os.environ,
+                {
+                    "LC_ALL": "",
+                    "LC_MESSAGES": "",
+                    "LANG": "en_US.UTF-8",
+                    "LANGUAGE": "",
+                },
+            ):
+                cfg = DynamicConfig()
+
+            self.assertEqual(cfg.get("language"), "en")
 
 
 class TestVibrantPalette(unittest.TestCase):

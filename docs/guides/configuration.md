@@ -6,7 +6,7 @@ default):
 
 | File | Purpose |
 |---|---|
-| `config.json` | Persistent settings, versioned with `schema_version: 2`. |
+| `config.json` | Persistent settings, versioned with `schema_version: 3`. |
 | `themes.json` | Optional user theme profiles. |
 | `wallpaper.json` | Learned/manual wallpaper → color associations. |
 | `errors.log` | Log file (`MDT_LOG_LEVEL` controls verbosity). |
@@ -44,6 +44,18 @@ watched by modification time.
   warning; MDT keeps running with the built-in `mint-y` data.
 - Any profile you define is merged on top of the built-in profile names, so you
   only need to list the values you want to change.
+
+### Built-in profiles
+
+| Profile | GTK/desktop theme family | Notes |
+|---|---|---|
+| `mint-y` | `Mint-Y-*` | Historical default; full light/dark mappings. |
+| `mint-x` | `Mint-X-*` | Classic Mint theme; it has no dark variants, so both modes use the light names. |
+| `mint-l` | `Mint-L-*` | Uses `Mint-L-Dark-*` in dark mode and `Mint-L-*` in light mode. |
+
+Colors that do not exist under the `Mint-X`/`Mint-L` names are mapped to the
+closest available variant (`Cyan`→`Teal`, `Navy`→`Blue`, `Yellow`→`Sand` for
+themes) and the icon theme is selected independently when needed.
 
 ### Example: custom profile
 
@@ -148,11 +160,15 @@ mdt config set learn_overrides off   # stop learning manual changes
 ```bash
 mdt config set language es
 mdt config set language en
+mdt config set language system   # follow the system locale
 ```
 
 The language is persisted in `config.json` and used by the CLI, tray and
-notifications. `MDT_LANG` still overrides it for one-off runs, and the tray
-**Settings…** window changes both at once.
+notifications. On a fresh install `language` is empty, which means the UI
+follows the system locale (`LANG` / `LC_ALL` / `LC_MESSAGES` / `LANGUAGE`)
+instead of defaulting to English. The tray **Settings…** window exposes the
+same choice as **System default** and changes the running tray immediately.
+`MDT_LANG` still overrides both for one-off runs.
 
 ## Environment variables
 
