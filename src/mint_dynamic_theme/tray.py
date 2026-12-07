@@ -7,12 +7,13 @@ import subprocess
 import sys
 from typing import Optional
 
-from .config import CONFIG_MANAGER, CONFIG_PATHS, MANUAL_WALL
+from .config import CONFIG_MANAGER, CONFIG_PATHS, MANUAL_WALL, THEME_CONFIG_KEYS
 from .daemon import Daemon
 from .i18n import (
     _,
     available_languages,
     catalog_language,
+    invalidate_language_cache,
     preload_catalogs,
     system_language,
 )
@@ -161,7 +162,9 @@ def manage_autostart_desktop_file(enabled: bool) -> None:
 
     desktop_file = _user_autostart_path()
     try:
-        os.makedirs(os.path.dirname(desktop_file), exist_ok=True)
+        folder = os.path.dirname(desktop_file)
+        if not os.path.isdir(folder):
+            os.makedirs(folder, mode=0o700, exist_ok=True)
         temp_file = f"{desktop_file}.tmp"
         with open(temp_file, "w", encoding="utf-8") as handle:
             handle.write(_autostart_content(enabled))
@@ -293,11 +296,16 @@ class MDTTrayApp:
         # Build menu once
         self.menu = self.build_menu()
 
+        # Refresh right before the menu opens, so the slower idle poll does not
+        # show stale state.
+        self.menu.connect("show", self._on_menu_show)
+
         # Let XApp handle popup/menu lifecycle
         self.icon.set_primary_menu(self.menu)
 
-        # Polling refresh
-        GLib.timeout_add_seconds(2, self.update_status_loop)
+        # Polling refresh. Five seconds is enough for a tray indicator and
+        # cuts the idle wakeups/stat calls by more than half.
+        GLib.timeout_add_seconds(5, self.update_status_loop)
 
     def run(self) -> None:
         log.info("Starting GTK main loop for tray icon.")
@@ -313,6 +321,13 @@ class MDTTrayApp:
             log.error(f"Error updating tray status: {e}")
 
         return True
+
+    def _on_menu_show(self, menu) -> None:
+        """Refresh labels when the user opens the menu."""
+        try:
+            self.refresh_menu_labels()
+        except Exception as e:
+            log.error("Error refreshing tray menu: %s", e)
 
     def refresh_menu_labels(self) -> None:
         """Updates menu labels from daemon state and the active language."""
@@ -525,7 +540,9 @@ class MDTTrayApp:
 
     def on_open_config(self, menu_item: Optional[Gtk.MenuItem] = None) -> None:
         try:
-            os.makedirs(str(CONFIG_PATHS["config_dir"]), exist_ok=True)
+            folder = str(CONFIG_PATHS["config_dir"])
+            if not os.path.isdir(folder):
+                os.makedirs(folder, mode=0o700, exist_ok=True)
             subprocess.Popen(
                 ["xdg-open", str(CONFIG_PATHS["config_dir"])],
                 stdout=subprocess.DEVNULL,
@@ -830,8 +847,9 @@ if GUI_AVAILABLE:
                 "learn_overrides": self.learn_check.get_active(),
                 "tray_autostart": autostart,
             }
-            for key, value in values.items():
-                CONFIG_MANAGER.set(key, value)
+            # One atomic config write instead of one per field.
+            changed = CONFIG_MANAGER.set_many(values)
+            invalidate_language_cache()
 
             if autostart_changed:
                 manage_autostart_desktop_file(autostart)
@@ -841,8 +859,12 @@ if GUI_AVAILABLE:
             else:
                 os.environ.pop("MDT_LANG", None)
             self.app.refresh_menu_labels()
-            try_request("reload")
-            self.app.refresh_menu_labels()
+
+            # Only ask the daemon to reload when a theme-related setting
+            # changed. Notifications, language or autostart do not need it.
+            if any(key in THEME_CONFIG_KEYS for key in changed):
+                try_request("reload")
+                self.app.refresh_menu_labels()
             log.info("Settings saved from tray")
             return True
 

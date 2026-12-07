@@ -45,7 +45,8 @@ class IpcServer:
 
     def start(self) -> "IpcServer":
         base = os.path.dirname(self.path)
-        os.makedirs(base, mode=0o700, exist_ok=True)
+        if not os.path.isdir(base):
+            os.makedirs(base, mode=0o700, exist_ok=True)
         try:
             os.unlink(self.path)
         except FileNotFoundError:

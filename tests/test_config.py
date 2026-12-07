@@ -1,12 +1,15 @@
-import unittest
-from unittest.mock import patch, mock_open
+import json
 import os
 import sys
+import tempfile
+import unittest
+from unittest.mock import patch, mock_open
 
 # Add project root to path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
-from mint_dynamic_theme.config import ManualWallpaper, DynamicConfig
+from mint_dynamic_theme import config as config_module
+from mint_dynamic_theme.config import DEFAULT_CONFIG, DynamicConfig, ManualWallpaper
 
 class TestManualWallpaper(unittest.TestCase):
     def setUp(self):
@@ -121,6 +124,67 @@ class TestDynamicConfig(unittest.TestCase):
         
         # Verify persistence interaction
         self.assertTrue(mock_replace.called)
+
+class TestConfigWrites(unittest.TestCase):
+    def _write_config(self, tmp):
+        path = os.path.join(tmp, "config.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(dict(DEFAULT_CONFIG), f)
+        return path
+
+    def test_set_many_uses_a_single_atomic_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write_config(tmp)
+            with patch.object(config_module, "CONFIG_DIR", tmp), patch.object(
+                config_module, "CONFIG_FILE", path
+            ):
+                cfg = DynamicConfig()
+                with patch.object(
+                    config_module.os, "replace", wraps=os.replace
+                ) as replace:
+                    changed = cfg.set_many(
+                        {
+                            "mode": "light",
+                            "notifications": False,
+                            "theme_profile": "mint-y",  # unchanged
+                        }
+                    )
+            self.assertEqual(sorted(changed), ["mode", "notifications"])
+            self.assertEqual(replace.call_count, 1)
+
+    def test_set_skips_write_when_value_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write_config(tmp)
+            with patch.object(config_module, "CONFIG_DIR", tmp), patch.object(
+                config_module, "CONFIG_FILE", path
+            ):
+                cfg = DynamicConfig()
+                with patch.object(config_module.os, "replace") as replace:
+                    cfg.set("mode", "dark")
+            replace.assert_not_called()
+
+    def test_wallpaper_mapping_is_not_rewritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wall_file = os.path.join(tmp, "wallpaper.json")
+            with patch.dict(config_module.CONFIG_PATHS, {"wall_file": wall_file}):
+                mw = ManualWallpaper()
+                mw.clear_history()
+                with patch.object(
+                    config_module.os, "replace", wraps=os.replace
+                ) as replace:
+                    mw.add_wall("/tmp/same.jpg", "Red")
+                    mw.add_wall("/tmp/same.jpg", "Red")
+            self.assertEqual(replace.call_count, 1)
+
+    def test_wallpaper_save_does_not_fsync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wall_file = os.path.join(tmp, "wallpaper.json")
+            with patch.dict(config_module.CONFIG_PATHS, {"wall_file": wall_file}):
+                mw = ManualWallpaper()
+                with patch.object(config_module.os, "fsync") as fsync:
+                    mw.add_wall("/tmp/new.jpg", "Blue")
+            fsync.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

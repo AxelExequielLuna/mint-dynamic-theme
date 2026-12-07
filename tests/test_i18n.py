@@ -12,10 +12,12 @@ class TestLanguageResolution(unittest.TestCase):
     def setUp(self):
         i18n._string_cache.clear()
         i18n._resolved_lang = None
+        i18n.invalidate_language_cache()
 
     def tearDown(self):
         i18n._string_cache.clear()
         i18n._resolved_lang = None
+        i18n.invalidate_language_cache()
 
     def _env(self, **values):
         base = {
@@ -52,6 +54,25 @@ class TestLanguageResolution(unittest.TestCase):
     def test_catalog_language_falls_back_to_base_locale(self):
         self.assertEqual(i18n.catalog_language("es_AR"), "es")
         self.assertEqual(i18n.catalog_language("fr_CA"), "en")
+
+    def test_saved_language_is_cached_between_calls(self):
+        with patch(
+            "mint_dynamic_theme.config.CONFIG_MANAGER.get",
+            return_value="es",
+        ) as get:
+            self.assertEqual(i18n._saved_language(), "es")
+            self.assertEqual(i18n._saved_language(), "es")
+        self.assertEqual(get.call_count, 1)
+
+    def test_invalidate_language_cache_rereads_config(self):
+        with patch(
+            "mint_dynamic_theme.config.CONFIG_MANAGER.get",
+            side_effect=["es", "en"],
+        ) as get:
+            self.assertEqual(i18n._saved_language(), "es")
+            i18n.invalidate_language_cache()
+            self.assertEqual(i18n._saved_language(), "en")
+        self.assertEqual(get.call_count, 2)
 
 
 if __name__ == "__main__":

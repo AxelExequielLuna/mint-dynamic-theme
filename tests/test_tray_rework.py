@@ -171,14 +171,14 @@ class TestTrayGuiSmoke(unittest.TestCase):
         window = tray.MDTSettingsWindow(app, demo=False)
         try:
             with patch.dict(os.environ, {}, clear=False), patch.object(
-                tray.CONFIG_MANAGER, "set"
-            ) as set_value, patch.object(
+                tray.CONFIG_MANAGER, "set_many", return_value=[]
+            ) as set_values, patch.object(
                 tray, "tray_autostart_enabled", return_value=True
             ), patch.object(
                 tray, "try_request", return_value={"ok": True}
             ):
                 self.assertTrue(window._save())
-            set_value.assert_called()
+            set_values.assert_called_once()
             self.assertIs(app.menu, original_menu)
             self.assertTrue(original_menu.get_children())
         finally:

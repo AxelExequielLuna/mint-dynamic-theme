@@ -7,8 +7,14 @@ import sys
 
 from . import __version__
 from .color import ColorService
-from .config import CONFIG_MANAGER, CONFIG_PATHS, DEFAULT_CONFIG, MANUAL_WALL
-from .i18n import available_languages
+from .config import (
+    CONFIG_MANAGER,
+    CONFIG_PATHS,
+    DEFAULT_CONFIG,
+    MANUAL_WALL,
+    THEME_CONFIG_KEYS,
+)
+from .i18n import available_languages, invalidate_language_cache
 from .ipc import is_available, try_request
 from .schedule import parse_hhmm, resolve_mode
 from .theme import THEME_MAPPING, ThemeService
@@ -85,11 +91,15 @@ def cmd_start():
 
     # The pid file may refer to a dead process or to a recycled PID
     # from another process. It is removed so that the daemon can start.
-    try:
-        if os.path.exists(CONFIG_PATHS["pid_file"]):
-            os.remove(CONFIG_PATHS["pid_file"])
-    except OSError as e:
-        print(f"Warning: could not remove stale pid file: {e}")
+    for key in ("pid_file", "legacy_pid_file"):
+        pid_file = CONFIG_PATHS.get(key)
+        if not pid_file:
+            continue
+        try:
+            if os.path.exists(pid_file):
+                os.remove(pid_file)
+        except OSError as e:
+            print(f"Warning: could not remove stale pid file: {e}")
 
     print("Starting daemon in foreground (Ctrl+C to stop).")
     print("Tip: use the systemd user service for background autostart.")
@@ -535,9 +545,11 @@ def cmd_config(args):
         return
 
     CONFIG_MANAGER.set(key, value)
+    if key == "language":
+        invalidate_language_cache()
     if key == "paused":
         _set_paused(bool(value))
-    else:
+    elif key in THEME_CONFIG_KEYS:
         try_request("reload")
     print(f"✓ {key} = {json.dumps(value) if isinstance(value, (dict, list)) else value}")
 
