@@ -1,6 +1,6 @@
-mint-dynamic-theme (4.2.0-1) unstable; urgency=medium
+mint-dynamic-theme (4.1.4-1) unstable; urgency=medium
 
-  * New version 4.2.0.
+  * New version 4.1.4.
   * Schedule mode now sleeps until the next light/dark boundary instead of
     polling every minute, with a bounded wait to survive suspend/resume and
     wall-clock changes.
