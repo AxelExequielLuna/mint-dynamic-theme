@@ -1,3 +1,15 @@
+mint-dynamic-theme (4.2.0-1) unstable; urgency=medium
+
+  * New version 4.2.0.
+  * Schedule mode now sleeps until the next light/dark boundary instead of
+    polling every minute, with a bounded wait to survive suspend/resume and
+    wall-clock changes.
+  * The scheduler resolves the light/dark mode before reading the wallpaper,
+    so unchanged ticks no longer launch gsettings/xfconf-query subprocesses.
+  * Wake the scheduler immediately when the configuration is reloaded.
+
+ -- Axel Luna <me@axel-luna.com.ar>  Tue, 08 Dec 2026 10:49:53 -0300
+
 mint-dynamic-theme (4.1.3-1) unstable; urgency=medium
 
   * New version 4.1.3.

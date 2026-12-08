@@ -217,8 +217,9 @@ examples, including light variants and user profiles.
 
 - `mode=auto` follows `org.gnome.desktop.interface color-scheme` when the
   desktop exposes it.
-- `mode=schedule` reevaluates every minute and switches between the light and
-  dark intervals without blocking wallpaper monitoring.
+- `mode=schedule` sleeps until the next light/dark boundary and switches
+  without blocking wallpaper monitoring. Scheduled ticks do not query the
+  wallpaper unless the mode actually changed.
 - `exclusions` accepts shell-style globs matched against the full path and the
   file name (for example `*/private/*` or `login.jpg`).
 - When `learn_overrides=true`, changing the theme by hand records the current
