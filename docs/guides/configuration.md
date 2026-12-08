@@ -120,8 +120,10 @@ mdt config set schedule '{"light_start": "07:00", "dark_start": "19:00"}'
 
 `schedule` uses `HH:MM` 24-hour times. The light interval runs from
 `light_start` to `dark_start`; the dark interval covers the rest, including the
-wrap around midnight. The daemon reevaluates once per minute, and also on
-startup and whenever the wallpaper changes.
+wrap around midnight. The daemon sleeps until the next boundary, rechecking at
+least every five minutes to survive suspend/resume, and also reevaluates on
+startup and whenever the wallpaper changes. Scheduled ticks do not query the
+wallpaper unless the mode actually changed.
 
 ## Color extraction
 

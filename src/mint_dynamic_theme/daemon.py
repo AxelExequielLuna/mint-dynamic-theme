@@ -12,11 +12,19 @@ from .desktop.cinnamon import CinnamonDesktop
 from .desktop.mate import MateDesktop
 from .desktop.xfce import XfceDesktop
 from .ipc import IpcServer, socket_path
-from .schedule import resolve_mode
+from .schedule import resolve_mode, seconds_until_next_change
 from .theme import ThemeService
 from .utils import is_excluded
 
 log = logging.getLogger("mint-dynamic-theme")
+
+# ``auto`` has no reliable change notification, so it keeps a 60 s poll.
+AUTO_POLL_INTERVAL = 60.0
+# Schedule mode sleeps until the next boundary, but never longer than this:
+# it bounds the drift caused by suspend/resume or a wall-clock change.
+MAX_SCHEDULE_SLEEP = 300.0
+# Fallback used if the configured mode cannot be resolved.
+DEFAULT_SCHEDULER_DELAY = 60.0
 
 
 class Daemon:
@@ -29,6 +37,7 @@ class Daemon:
         self.ipc_server: Optional[IpcServer] = None
         self.last_mode: Optional[str] = None
         self._timer_stop = threading.Event()
+        self._timer_wake = threading.Event()
         self._timer_thread: Optional[threading.Thread] = None
         self._theme_thread: Optional[threading.Thread] = None
         self._applying_until = 0.0
@@ -115,33 +124,67 @@ class Daemon:
     def _sync_scheduler(self) -> None:
         """Starts or stops the scheduler according to the current mode."""
         if self._scheduler_needed():
+            already_running = self._timer_thread is not None
             self._start_scheduler()
+            if already_running:
+                # Recompute the deadline with the new configuration.
+                self._timer_wake.set()
         else:
             self._stop_scheduler()
 
     def _start_scheduler(self) -> None:
         """Starts the periodic light/dark reevaluation thread."""
-        if self._timer_thread is not None:
+        if self._timer_thread is not None and self._timer_thread.is_alive():
             return
-        self._timer_stop.clear()
+        # Each thread owns its events, so a slow thread that outlives the
+        # join timeout cannot be revived by a later start.
+        stop_event = threading.Event()
+        wake_event = threading.Event()
+        self._timer_stop = stop_event
+        self._timer_wake = wake_event
         self._timer_thread = threading.Thread(
-            target=self._schedule_loop, name="mdt-schedule", daemon=True
+            target=self._schedule_loop,
+            args=(stop_event, wake_event),
+            name="mdt-schedule",
+            daemon=True,
         )
         self._timer_thread.start()
 
     def _stop_scheduler(self) -> None:
-        self._timer_stop.set()
         thread = self._timer_thread
+        self._timer_stop.set()
+        self._timer_wake.set()
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2)
-        self._timer_thread = None
+        if self._timer_thread is thread:
+            self._timer_thread = None
 
-    def _schedule_loop(self) -> None:
-        while not self._timer_stop.wait(60):
-            if not self.running:
+    def _scheduler_delay(self) -> float:
+        """Returns how long the scheduler should sleep before re-evaluating."""
+        try:
+            mode = CONFIG_MANAGER.get_mode()
+            if mode == "auto":
+                return AUTO_POLL_INTERVAL
+            if mode == "schedule":
+                delay = seconds_until_next_change(CONFIG_MANAGER.get_schedule())
+                return max(1.0, min(delay, MAX_SCHEDULE_SLEEP))
+        except Exception as e:
+            log.warning("Could not compute the scheduler delay: %s", e)
+        return DEFAULT_SCHEDULER_DELAY
+
+    def _schedule_loop(
+        self, stop_event: threading.Event, wake_event: threading.Event
+    ) -> None:
+        while not stop_event.is_set():
+            if wake_event.wait(self._scheduler_delay()):
+                wake_event.clear()
+                continue
+            if stop_event.is_set() or not self.running:
                 break
             try:
-                self._process()
+                # Only the mode matters on a scheduled tick. If it did not
+                # change, skip the wallpaper query and its subprocess.
+                self._process(mode_only=True)
             except Exception as e:
                 log.error(f"Scheduled reevaluation failed: {e}", exc_info=True)
 
@@ -356,26 +399,35 @@ class Daemon:
         applied = self._apply_theme(color, kinds=kinds)
         return applied, wallpaper
 
-    def _process(self) -> None:
+    def _process(self, mode_only: bool = False) -> None:
+        """Reevaluates the current mode, wallpaper and theme.
+
+        ``mode_only`` is used by the scheduler: if the light/dark mode did not
+        change, it returns without querying the desktop for the wallpaper.
+        That avoids a ``gsettings``/``xfconf-query`` subprocess on every tick.
+        """
         if CONFIG_MANAGER.get_paused() or not self.running:
             return
 
         try:
+            mode = self._current_mode()
+            mode_changed = mode != self.last_mode
+            if mode_only and not mode_changed:
+                return
+
             wallpaper = self.desktop_env.get_wallpaper()
             if not wallpaper:
                 return
+
+            if mode_changed:
+                self.last_mode = mode
+                self.last_theme = None
 
             if is_excluded(wallpaper, CONFIG_MANAGER.get_exclusions()):
                 if wallpaper != self.last_wallpaper:
                     log.info("Skipping excluded wallpaper: %s", wallpaper)
                 self.last_wallpaper = wallpaper
                 return
-
-            mode = self._current_mode()
-            mode_changed = mode != self.last_mode
-            if mode_changed:
-                self.last_mode = mode
-                self.last_theme = None
 
             if wallpaper == self.last_wallpaper and not mode_changed:
                 return

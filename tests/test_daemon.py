@@ -64,6 +64,28 @@ class TestSchedulerLifecycle(unittest.TestCase):
             start.assert_not_called()
             stop.assert_called_once()
 
+    def test_scheduler_delay_for_auto_is_one_minute(self):
+        with patch.object(CONFIG_MANAGER, "get_mode", return_value="auto"):
+            self.assertEqual(self.daemon._scheduler_delay(), 60.0)
+
+    def test_scheduler_delay_uses_the_next_boundary(self):
+        with patch.object(CONFIG_MANAGER, "get_mode", return_value="schedule"):
+            with patch.object(CONFIG_MANAGER, "get_schedule", return_value={}):
+                with patch(
+                    "mint_dynamic_theme.daemon.seconds_until_next_change",
+                    return_value=7200,
+                ):
+                    self.assertEqual(self.daemon._scheduler_delay(), 300.0)
+                with patch(
+                    "mint_dynamic_theme.daemon.seconds_until_next_change",
+                    return_value=30,
+                ):
+                    self.assertEqual(self.daemon._scheduler_delay(), 30.0)
+
+    def test_scheduler_delay_falls_back_for_fixed_modes(self):
+        with patch.object(CONFIG_MANAGER, "get_mode", return_value="dark"):
+            self.assertEqual(self.daemon._scheduler_delay(), 60.0)
+
 
 class TestDaemonProcess(unittest.TestCase):
     def setUp(self):
@@ -159,6 +181,34 @@ class TestDaemonProcess(unittest.TestCase):
             self.daemon._process()
 
         self.assertFalse(self.daemon.desktop_env.apply_theme.called)
+
+    @patch.object(CONFIG_MANAGER, "get_paused", return_value=False)
+    def test_mode_only_skips_wallpaper_when_mode_is_unchanged(self, mock_paused):
+        self.daemon.last_mode = "dark"
+
+        with patch.object(self.daemon, "_current_mode", return_value="dark"):
+            self.daemon._process(mode_only=True)
+
+        self.daemon.desktop_env.get_wallpaper.assert_not_called()
+        self.daemon.desktop_env.apply_theme.assert_not_called()
+
+    @patch.object(CONFIG_MANAGER, "get_paused", return_value=False)
+    def test_mode_only_reapplies_when_mode_changes(self, mock_paused):
+        self.daemon.last_mode = "dark"
+        self.daemon.last_wallpaper = "/tmp/wall.jpg"
+        self.daemon.last_theme = "Red"
+        self.daemon.desktop_env.get_wallpaper.return_value = "/tmp/wall.jpg"
+
+        with patch.object(self.daemon, "_current_mode", return_value="light"):
+            with patch.object(
+                self.daemon, "_resolve_theme", return_value=("Red", False)
+            ):
+                with patch.object(self.daemon, "_apply_theme") as apply:
+                    self.daemon._process(mode_only=True)
+
+        self.daemon.desktop_env.get_wallpaper.assert_called_once()
+        apply.assert_called_once_with("Red")
+        self.assertEqual(self.daemon.last_mode, "light")
 
 
 if __name__ == "__main__":

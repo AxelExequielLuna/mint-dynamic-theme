@@ -2,7 +2,7 @@
 
 import logging
 import subprocess
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Optional
 
 log = logging.getLogger("mint-dynamic-theme")
@@ -42,6 +42,43 @@ def is_dark_now(schedule: Optional[dict] = None, now: Optional[datetime] = None)
 
     # Light interval wraps midnight (e.g. 20:00 -> 06:00).
     return dark <= current < light
+
+
+def seconds_until_next_change(
+    schedule: Optional[dict] = None, now: Optional[datetime] = None
+) -> float:
+    """Returns the seconds until the next light/dark boundary.
+
+    Both boundaries are checked, so the result is correct for schedules that
+    wrap midnight (for example ``20:00`` -> ``06:00``). The value is always
+    positive. When the schedule is invalid the default one is used; when both
+    boundaries are equal (the product stays dark all day) a one hour fallback
+    is returned so callers never spin.
+    """
+    schedule = schedule or DEFAULT_SCHEDULE
+    now = now or datetime.now()
+
+    try:
+        light = parse_hhmm(str(schedule.get("light_start", "07:00")))
+        dark = parse_hhmm(str(schedule.get("dark_start", "19:00")))
+    except ValueError as e:
+        log.warning("%s; using default schedule", e)
+        light = parse_hhmm(DEFAULT_SCHEDULE["light_start"])
+        dark = parse_hhmm(DEFAULT_SCHEDULE["dark_start"])
+
+    if light == dark:
+        return 3600.0
+
+    best: Optional[float] = None
+    for target in (light, dark):
+        candidate = datetime.combine(now.date(), target, tzinfo=now.tzinfo)
+        if candidate <= now:
+            candidate += timedelta(days=1)
+        delta = (candidate - now).total_seconds()
+        if best is None or delta < best:
+            best = delta
+
+    return max(1.0, best if best is not None else 1.0)
 
 
 def system_prefers_dark() -> Optional[bool]:
